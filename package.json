@@ -1,0 +1,117 @@
+{
+  "name": "@fuxing/dsh-brain",
+  "version": "0.0.1",
+  "private": false,
+  "type": "module",
+  "description": "星河大脑（Galaxy Brain）：DeepSeek Harness 内的本地优先记忆闭环插件（对话→记忆→本体→规则→上下文→反馈）。",
+  "license": "MIT",
+  "author": "fuxing",
+  "main": "lib/index.js",
+  "bin": {
+    "galaxy": "bin/galaxy.mjs"
+  },
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib/index.js",
+    "lib/client.js",
+    "lib/rules.js",
+    "lib/loop.js",
+    "lib/neural.js",
+    "lib/context-compiler.js",
+    "lib/execution-store.js",
+    "lib/dsh-integration.js",
+    "lib/host-autostart.js",
+    "lib/galaxy/*.js",
+    "bin/galaxy.mjs",
+    "bin/galaxy-link.mjs",
+    "remote/galaxy-worker.mjs",
+    "remote/galaxy-window.mjs",
+    "remote/galaxy-skills.mjs",
+    "remote/galaxy-prompt.mjs",
+    "docs/skill-context.md",
+    "docs/skill-distribution.md",
+    "docs/galaxy-link.md",
+    "manage-services.py",
+    "tools/embed_server.py",
+    "docs/galaxy.md",
+    "docs/brain-architecture.md",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "PUBLISHING.md",
+    "LICENSE",
+    "web/index.html",
+    "web/styles/**",
+    "web/src/**",
+    "web/assets/**",
+    "docs/memory-loop.md",
+    "docs/model-integration.md",
+    "docs/loop-api-v2.md",
+    "web/data/README.md",
+    "docs/software-description.md",
+    "DATA-POLICY.md",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "scripts": {
+    "check": "node --check lib/index.js && node --check lib/client.js && node --check lib/rules.js && node --check lib/loop.js && node --check lib/neural.js && node --check lib/context-compiler.js && node --check lib/execution-store.js && node --check lib/dsh-integration.js && for f in lib/host-autostart.js lib/galaxy/*.js bin/galaxy.mjs; do node --check \"$f\" || exit 1; done",
+    "test": "node --test tests/*.test.mjs",
+    "prepack": "node --check lib/index.js && node --check lib/client.js && node --check lib/rules.js && node --check lib/loop.js && node --check lib/neural.js && node --check lib/context-compiler.js && node --check lib/execution-store.js && node --check lib/dsh-integration.js && for f in lib/host-autostart.js lib/galaxy/*.js bin/galaxy.mjs; do node --check \"$f\" || exit 1; done"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/schemastery": "*"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "dsh-bundle",
+    "deepseek-harness",
+    "memory",
+    "ontology",
+    "rules",
+    "sqlite",
+    "local-first"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wenxinzhang/galaxy-memory-brain.git"
+  },
+  "homepage": "https://github.com/wenxinzhang/galaxy-memory-brain#readme",
+  "bugs": {
+    "url": "https://github.com/wenxinzhang/galaxy-memory-brain/issues"
+  }
+}

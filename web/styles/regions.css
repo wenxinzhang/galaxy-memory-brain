@@ -1,0 +1,132 @@
+/* regions.css — 脑区图谱：图例条 + 设置抽屉脑区区（星河大脑 design tokens） */
+
+#region-strip {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: rgba(4, 12, 21, 0.82);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  animation: rstrip-in 0.22s ease-out;
+}
+#region-strip[hidden] { display: none; }
+@keyframes rstrip-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(6px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+.rchip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 3px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 10.5px;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+}
+.rchip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--rc);
+  box-shadow: 0 0 8px var(--rc);
+}
+.rchip em {
+  font-style: normal;
+  font-size: 9.5px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.rchip:hover { background: var(--cyan-soft); color: var(--text); }
+.rchip.is-active {
+  border-color: var(--rc);
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text);
+}
+
+/* 抽屉内的脑区区 */
+.seg {
+  display: flex;
+  border: 1px solid var(--btn-line);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.seg button {
+  margin: 0;
+  padding: 4px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 11.5px;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+.seg button + button { border-left: 1px solid var(--btn-line); }
+.seg button.is-on {
+  background: var(--cyan-soft);
+  color: var(--cyan);
+  text-shadow: 0 0 8px var(--cyan-glow);
+}
+.region-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 5px;
+  margin: 8px 0 4px;
+}
+.region-grid[hidden] { display: none; }
+.region-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.region-cell i {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--rc);
+  box-shadow: 0 0 7px var(--rc);
+}
+.region-cell span { flex: 1 1 auto; text-align: left; }
+.region-cell em {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--text-4);
+  font-variant-numeric: tabular-nums;
+}
+.region-cell:hover { border-color: var(--rc); background: var(--btn-hi); }
+.region-cell.is-active {
+  border-color: var(--rc);
+  background: var(--btn-hi);
+  color: var(--text);
+}

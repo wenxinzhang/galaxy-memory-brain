@@ -1,0 +1,35 @@
+# 星河大脑远程入口 — out-of-tree DSH bundle。
+# 两项 insert：
+#   1. galaxy-remote：提问前向 Mac 要简报并注入；每轮结束把对话回传给 Mac 提炼。
+#   2. mcp-galaxy-brain：把 Mac 上的大脑 MCP 服务（经 SSH）接成工具，供模型主动查/记。
+# 换地址或关掉某一半时，在 profile 的 cordis.patch.yml 里按 id 覆盖 config。
+- insert:
+    - id: galaxy-remote
+      name: '@fuxing/dsh-galaxy-remote'
+      config:
+        # 必填：运行大脑的那台机器（ssh 目标）和它上面的 galaxy 命令
+        host: <user>@<brain-host>
+        remoteCommand: node /path/to/memory-brain/bin/galaxy.mjs
+        # 提问前等简报的上限（毫秒）；超时就不注入，不挡对话
+        briefTimeoutMs: 9000
+        # 一轮结束后多久把对话送到 Mac（毫秒）；期间又有新一轮就顺延
+        uploadDelayMs: 30000
+        inject: true
+        upload: true
+    - id: mcp-galaxy-brain
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: galaxy-brain
+        transport: stdio
+        command: ssh
+        args:
+          - -o
+          - BatchMode=yes
+          - -o
+          - ConnectTimeout=4
+          - <user>@<brain-host>
+          - node
+          - /path/to/memory-brain/bin/galaxy.mjs
+          - mcp
+        # 连不上 Mac 时不要挡住 DSH 启动
+        failOnStartupError: false

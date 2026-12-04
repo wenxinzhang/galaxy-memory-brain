@@ -1,0 +1,22 @@
+# 星河大脑（Galaxy Brain）— out-of-tree DSH bundle。
+# 一行 insert：host 侧在 webServer 上注册 /memory-brain 前缀路由（打包的 web/ 静态页 +
+# 数据查询与记忆闭环 API），client 侧在会话视图里加一个「星河大脑」tab。
+# 默认值即可运行；需要改数据源时在 profile 的 cordis.patch.yml 里覆盖 config：
+#   - id: memory-brain
+#     config:
+#       prefix: /memory-brain
+#       root: /absolute/path/to/web
+#       payload: /absolute/path/to/payload.json
+- insert:
+    - id: memory-brain
+      name: '@fuxing/dsh-brain'
+      config:
+        # 本机向量服务由 memory-brain/manage-services.py 管理。
+        loopEmbedEndpoint: http://127.0.0.1:8781/v1/embeddings
+        loopEmbedModel: bge-small-zh-v1.5
+        # 经验层（Obsidian vault 为真相源）：留空则不启用
+        galaxyVault: ''
+        galaxyDistillMinutes: 0
+        embedAutostart: false
+        # 本机服务自启动目录（含 .venv-embed）；留空 = 不自动拉起
+        embedAutostartDir: ''
