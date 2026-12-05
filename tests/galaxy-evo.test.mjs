@@ -97,7 +97,20 @@ test('code 线：Bot 修好 → 待审 → 人合并 → 观察期满 → 经验
   const replay = await evo.replay({ software: 'demo/calc' })
   assert.equal(replay.cases, 1)
   assert.equal(replay.solve_rate, 1)
+  assert.equal(replay.baseline, null, '第一次回放没有基线')
+  assert.equal(replay.regressed, false)
   assert.equal(evo.list({ status: 'abandoned' }).length, 1, '回放请求跑完即放弃')
+
+  // 同一版本已有基线 → 不必重跑；版本变了 → 该重跑
+  assert.equal(evo.replayDue({ version: replay.evo_version }).due, false)
+  assert.equal(evo.replayDue({ version: 'changed' }).due, true)
+
+  // 上次解决的用例这次没解决（这里用不存在的基线提交让它失败）→ 判退步
+  const again = await evo.replay({ software: 'demo/calc', version: 'changed', readCase: () => ({ ...kase, base_commit: '0'.repeat(40) }) })
+  assert.equal(again.baseline.solve_rate, 1)
+  assert.equal(again.regressed, true)
+  assert.deepEqual(again.lost, [kase.id])
+  assert.equal(evo.replayRuns().length, 2, '每次回放都记入历史')
 })
 
 test('改受保护的测试文件 → 判失败且不跑测试', async (t) => {
@@ -230,6 +243,27 @@ test('MCP：提交与查询；只读模式拒绝提交', async (t) => {
   await assert.rejects(() => ro.brain_evo_submit({ software: 'demo/calc', feedback: 'x' }), /只读/)
 })
 
+test('MCP 对话入口：只登记一个软件时可省略 software；列表带软件与请求；详情精简', async (t) => {
+  const { g, evo, dir } = setup(t)
+  // 不在任何 git 仓库里说话：认不出项目时，只登记了一个软件就用它
+  const plain = join(dir, 'not-a-repo'); mkdirSync(plain, { recursive: true })
+  const h = createMcpHandlers(g, { session: 'chat', cwd: plain })
+  const r = await h.brain_evo_submit({ feedback: '简报太长了' })
+  assert.equal(r.software, 'demo/calc')
+  assert.match(r.next, /先分类/)
+  const list = await h.brain_evo_status({})
+  assert.deepEqual(list.software.map((x) => x.software), ['demo/calc'])
+  assert.equal(list.requests[0].id, r.id)
+  const detail = await h.brain_evo_status({ id: r.id })
+  assert.equal(detail.status, 'received')
+  assert.deepEqual(detail.experiments, [])
+  assert.ok(!('context_json' in detail), '详情不带原始大字段')
+  evo.registerExternal({ software: 'acme/board', executor: 'bug-board' })
+  await assert.rejects(() => h.brain_evo_submit({ feedback: '有两个软件时必须指定' }), /不在任何 git 仓库里[\s\S]*已登记的软件：[\s\S]*acme\/board[\s\S]*用 software 指定/)
+  const ext = await h.brain_evo_submit({ software: 'acme/board', feedback: '看板问题' })
+  assert.match(ext.next, /交给 bug-board/)
+})
+
 test('外部执行器：看板认领 → 回报失败/进度/通过合入 → 观察期后沉淀；重复回报幂等', async (t) => {
   const { evo, advance, vault } = setup(t, { replies: [{ title: '门禁范围要容错说明文字', lesson: '规格条目可能夹带说明文字，比对路径前先剥离说明，但不能因此放宽范围。', boundary: '规格由代理生成时成立' }] })
   evo.registerExternal({ software: 'acme/board', executor: 'bug-board' })
@@ -290,4 +324,187 @@ test('窗口接口：只能操作 executor 等于自己 app 名的软件', async
   await store.windowTasks(board.token, { operation: 'evo-report', software: 'acme/board', external_key: 't9', attempt_ref: 'r1', outcome: 'passed', merged: true, commit: '1234567abc' })
   assert.equal((await store.windowTasks(board.token, { operation: 'evo-status', software: 'acme/board', external_key: 't9' })).status, 'merged')
   assert.equal((await store.windowTasks(board.token, { operation: 'evo-status', software: 'acme/board', external_key: 'none' })).status, 'unknown')
+})
+
+/**
+ * 指标闸：玩具软件的"评分"= 数据目录里 score.txt 的数字 × 代码里的倍率。
+ * 候选把倍率改小就是退步；指标命令还会往数据目录写文件，用来验证原数据不被碰。
+ */
+function metricSetup(t, bot) {
+  const { dir, repo, evo, writeContract } = setup(t, { bot: 'good' })
+  const data = join(dir, 'data')
+  mkdirSync(data, { recursive: true })
+  writeFileSync(join(data, 'score.txt'), '10')
+  writeFileSync(join(repo, 'src', 'weight.js'), 'export const weight = 2\n')
+  writeFileSync(join(repo, 'tests', 'metric.mjs'), [
+    "import { readFileSync, writeFileSync } from 'node:fs'",
+    "import { join } from 'node:path'",
+    "const { weight } = await import(new URL('../src/weight.js', import.meta.url))",
+    "const d = process.env.EVO_DATA",
+    "writeFileSync(join(d, 'touched.txt'), 'x')",
+    "console.log('noise line')",
+    "console.log(JSON.stringify({ score: Number(readFileSync(join(d, 'score.txt'), 'utf8')) * weight, size: 100 }))",
+  ].join('\n'))
+  const bots = join(dir, 'bots')
+  writeFileSync(join(bots, 'fix-keep.mjs'), "import { writeFileSync } from 'node:fs'\nwriteFileSync('src/add.js', 'export const add = (a, b) => a + b\\n')\n")
+  writeFileSync(join(bots, 'fix-worse.mjs'), "import { writeFileSync } from 'node:fs'\nwriteFileSync('src/add.js', 'export const add = (a, b) => a + b\\n'); writeFileSync('src/weight.js', 'export const weight = 1\\n')\n")
+  writeContract({
+    agent: { cmd: [process.execPath, join(bots, `${bot}.mjs`), '{prompt_file}'], timeout_s: 60 },
+    max_attempts: 1,
+    metric: { cmd: [process.execPath, 'tests/metric.mjs'], timeout_s: 60, checks: [{ key: 'score', better: 'higher' }, { key: 'size', better: 'lower', max_regression: 5 }], snapshot: { env: 'EVO_DATA', exclude: ['ignored/**'] } },
+  })
+  sh(['add', '-A'], repo); sh([...ID, 'commit', '-q', '-m', 'metric'], repo)
+  evo.register(repo)
+  return { repo, evo, data }
+}
+
+test('指标闸：测试通过且指标不退步 → 待审，PR 能看到基线与候选', async (t) => {
+  const { evo, data } = metricSetup(t, 'fix-keep')
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  const done = await evo.run(req.id)
+  assert.equal(done.status, 'awaiting_review', done.reason)
+  assert.match(done.reason, /指标未退步[\s\S]*score：20 → 20/)
+  const exp = evo.show(req.id).experiments[0]
+  assert.deepEqual(JSON.parse(exp.metric_json).rows.map((r) => r.ok), [true, true])
+  assert.equal(JSON.parse(evo.show(req.id).baseline_metric_json).score, 20)
+  assert.ok(!existsSync(join(data, 'touched.txt')), '指标命令只在快照副本上跑，原数据不被写入')
+  assert.ok(!existsSync(join(evo.root, 'metric', req.id)), '快照用完即删')
+})
+
+test('指标闸：测试通过但指标退步 → 判失败，原因写清是哪一项', async (t) => {
+  const { evo, data } = metricSetup(t, 'fix-worse')
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  const done = await evo.run(req.id)
+  assert.equal(done.status, 'failed')
+  const exp = evo.show(req.id).experiments[0]
+  assert.equal(exp.test_exit, 0, '测试本身是通过的')
+  assert.match(exp.reason, /指标退步：\n✗ score：20 → 10（-10）/)
+  assert.ok(!existsSync(join(data, 'touched.txt')))
+})
+
+test('指标闸：数据目录缺失时不开始实验，状态保持 triaged', async (t) => {
+  const { evo } = metricSetup(t, 'fix-keep')
+  delete process.env.EVO_DATA
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  await assert.rejects(() => evo.run(req.id), /数据目录不存在/)
+  assert.equal(evo.show(req.id).status, 'triaged')
+})
+
+test('指标契约校验与比较', async () => {
+  const { compare } = await import('../lib/galaxy/evo-metric.js')
+  const base = { software: 'a/b', editable: ['src/**'], test: { cmd: ['npm', 'test'] }, agent: { cmd: ['x', '{prompt}'] } }
+  assert.throws(() => validateContract({ ...base, metric: { cmd: ['m'], checks: [] } }), /1–20/)
+  assert.throws(() => validateContract({ ...base, metric: { cmd: ['m'], checks: [{ key: 'a', better: 'up' }] } }), /higher 或 lower/)
+  assert.throws(() => validateContract({ ...base, metric: { cmd: ['m'], checks: [{ key: 'a', better: 'higher', max_regression: -1 }] } }), /非负数/)
+  assert.throws(() => validateContract({ ...base, metric: { cmd: ['m'], checks: [{ key: 'a', better: 'higher' }], snapshot: { env: 'bad-name' } } }), /环境变量名/)
+  const checks = [{ key: 'q.hit', better: 'higher', max_regression: 0 }, { key: 'chars', better: 'lower', max_regression: 50 }]
+  assert.equal(compare({ q: { hit: 0.9 }, chars: 1000 }, { q: { hit: 0.9 }, chars: 1040 }, checks).ok, true, '篇幅多 40 在容差内')
+  assert.equal(compare({ q: { hit: 0.9 }, chars: 1000 }, { q: { hit: 0.89 }, chars: 900 }, checks).ok, false, '命中率掉 0.01 不允许')
+  const missing = compare({ q: { hit: 0.9 }, chars: 1 }, { chars: 1 }, checks)
+  assert.equal(missing.ok, false)
+  assert.equal(missing.rows[0].why, '指标缺失')
+})
+
+test('通知：待审核 / 失败 / 已沉淀各发一次，回放与中间状态不发，发送失败不挡状态', async (t) => {
+  const sent = []
+  let fail = false
+  const { g, evo: _ } = setup(t)
+  const { createNotifier, evoMessage } = await import('../lib/galaxy/notify.js')
+  const notifier = createNotifier(g, { send: (text) => { if (fail) throw new Error('网络断了'); sent.push(text); return { ok: true } } })
+  const evo = openEvo(g, { workRoot: join(g.config.stateDir, 'evo-n'), notifier, clock: () => Date.UTC(2026, 11, 4) })
+  const ok = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  assert.equal(sent.length, 0, 'triaged 不通知')
+  const done = await evo.run(ok.id)
+  assert.equal(done.status, 'awaiting_review')
+  assert.equal(sent.length, 1)
+  assert.match(sent[0], /Evo｜待审核\*\*　demo\/calc/)
+  assert.match(sent[0], new RegExp(`galaxy evo pr ${ok.id}`))
+  assert.equal(notifier.evo('awaiting_review', done), 'duplicate', '同一事件不重复发')
+
+  fail = true
+  evo.abandon(ok.id)
+  const again = evo.submit({ software: 'demo/calc', feedback: '再来', kind: 'code' })
+  const r2 = await evo.run(again.id)
+  assert.equal(r2.status, 'awaiting_review', '通知失败不影响状态')
+  fail = false
+  assert.equal(notifier.evo('awaiting_review', r2), 'sent', '之前失败的可以补发')
+
+  const msg = evoMessage('failed', { id: 'evo-x', software: 's', feedback: 'f', attempts: 3, reason: '测试未通过' }, { name: '北辰' })
+  assert.match(msg, /^\*\*北辰 · Evo｜试验失败\*\*/)
+  assert.equal(createNotifier({ config: {}, store: g.store }).enabled, false, '没配置就不发')
+})
+
+test('侦察：指标退步/未达目标、体检失败、被反驳的知识各成信号；去重、冷却、每日上限', async (t) => {
+  const { createScout, contradictedSignals, doctorSignals, metricSignals } = await import('../lib/galaxy/evo-scout.js')
+  const checks = [{ key: 'new.hit_rate', better: 'higher', max_regression: 0 }, { key: 'new.noise_chars', better: 'lower', max_regression: 100 }]
+  const m = metricSignals([{ new: { hit_rate: 0.9, noise_chars: 1850 } }, { new: { hit_rate: 0.92, noise_chars: 1800 } }], { checks, targets: { 'new.noise_chars': 500 } })
+  assert.deepEqual(m.map((x) => x.key), ['metric:regress:new.hit_rate', 'metric:target:new.noise_chars'], '篇幅多 50 在容差内，不算退步；但没达到目标线')
+  assert.deepEqual(doctorSignals([{ name: '知识库', ok: true, required: true }, { name: '向量服务', ok: false, required: true, detail: '连不上' }, { name: '可选', ok: false, required: false }]).map((x) => x.key), ['doctor:向量服务'])
+  assert.deepEqual(contradictedSignals([{ note_id: 'n1', title: '某条经验', n: 2 }]), [], '少量反驳是数据问题，不交给 Evo')
+  const many = Array.from({ length: 6 }, (_, i) => ({ note_id: `n${i}`, title: `经验${i}`, n: 1 }))
+  assert.deepEqual(contradictedSignals(many).map((x) => x.key), ['contradicted:batch'])
+
+  let now = Date.UTC(2026, 11, 4, 3)
+  const { g } = setup(t)
+  const evo = openEvo(g, { workRoot: join(g.config.stateDir, 'evo-s'), clock: () => now })
+  const scout = createScout(g, evo, { software: 'demo/calc', clock: () => now, maxPerDay: 2 })
+  const sigs = [...m, ...contradictedSignals(many)]
+  const first = scout.run(sigs)
+  assert.equal(first.submitted.length, 2, '每天最多 2 条')
+  assert.deepEqual(first.skipped.map((x) => x.why), ['今日已达上限'])
+  const req = evo.show(first.submitted[0])
+  assert.equal(req.source, 'runtime')
+  assert.match(req.feedback, /Evo 侦察自动登记/)
+  assert.equal(scout.run(sigs.slice(0, 1)).skipped[0].why, '已登记', '未结请求不重复登记')
+
+  evo.abandon(first.submitted[0])
+  now += 86_400_000
+  assert.equal(scout.run(sigs.slice(0, 1)).skipped[0].why, '已登记', '结束后冷却期内不再登记')
+  now += 8 * 86_400_000
+  assert.equal(scout.run(sigs.slice(0, 1)).submitted.length, 1, '冷却期过后问题还在就重新登记')
+  assert.equal(createScout(g, evo, { software: 'nope' }).run(sigs).skipped[0].why, '软件 nope 未登记')
+  // 人手动提交了针对同一指标的请求：侦察不再重复登记
+  const manual = evo.submit({ software: 'demo/calc', feedback: '简报太长', kind: 'code', context: { metric: 'new.avg_chars' } })
+  const target = { key: 'metric:target:new.avg_chars', title: '简报太长', detail: { key: 'new.avg_chars' } }
+  now += 30 * 86_400_000
+  assert.equal(scout.run([target]).skipped[0].why, '已有同一指标的未结请求')
+  evo.abandon(manual.id)
+})
+
+test('回放按原版指标判定修复质量：达到原版 → match；低于原版 → below 并算退步', async (t) => {
+  const { evo, data } = metricSetup(t, 'fix-keep')
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  const done = await evo.run(req.id)
+  assert.equal(done.status, 'awaiting_review', done.reason)
+  const r = evo.show(req.id)
+  const kase = { id: req.id, software: 'demo/calc', feedback: '加法错了', base_commit: r.base_commit, contract_fingerprint: r.contract_fingerprint }
+  const caseDir = join(data, '..', 'vault', '_系统', '评测', 'evo-replay')
+  mkdirSync(caseDir, { recursive: true })
+  writeFileSync(join(caseDir, `${req.id}.json`), JSON.stringify(kase))
+
+  // 用例没存原版指标（早期用例）：从原请求补，回放和原版一样好
+  const first = await evo.replay({ ids: [req.id], version: 'v1', readCase: () => kase })
+  assert.equal(first.results[0].quality, 'match')
+  assert.deepEqual(first.results[0].vs_reference.map((x) => [x.key, x.reference, x.replay]), [['score', 20, 20], ['size', 100, 100]])
+  assert.equal(first.at_reference_rate, 1)
+
+  // 原版修得更好（score 30）：回放虽然测试通过，质量低于原版 → below，且上次达标这次不达标算退步
+  const better = { ...kase, reference_metric: { value: { score: 30, size: 100 }, checks: [{ key: 'score', better: 'higher', max_regression: 0 }, { key: 'size', better: 'lower', max_regression: 5 }] } }
+  const second = await evo.replay({ ids: [req.id], version: 'v2', readCase: () => better })
+  assert.equal(second.solve_rate, 1, '仍然算解决')
+  assert.equal(second.results[0].quality, 'below')
+  assert.equal(second.at_reference_rate, 0)
+  assert.equal(second.regressed, true)
+  assert.deepEqual(second.lost, [req.id])
+
+  // 没有指标可比 → unknown，不计入达标率
+  const none = await evo.replay({ ids: [req.id], version: 'v3', readCase: () => ({ ...kase, reference_metric: null }) })
+  assert.equal(none.results[0].quality, 'unknown')
+  assert.equal(none.at_reference_rate, null)
 })

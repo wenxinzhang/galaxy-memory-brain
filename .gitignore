@@ -62,6 +62,9 @@ tools/type-*
 tools/ref-*
 web/src/brain/probe-*.mjs
 
+# 本机专属：给办公电脑的接入说明里写着真实地址，只留本地
+remote/安装说明-给办公电脑智能体.md
+
 # 数据类一律不入库：3D 皮层网格、样例数据、截图、语料
 web/assets/cortex/
 web/data/

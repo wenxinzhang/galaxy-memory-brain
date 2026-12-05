@@ -88,3 +88,39 @@ test('onboard --apply 默认不装 hook，只报告未接', async (t) => {
   const row = r.local.find((x) => x.name === 'Claude Code hooks')
   if (row && !row.ok) assert.match(row.detail, /galaxy connect/)
 })
+
+test('会话开始注入常驻规范：含名字与规矩；安装时写入 SessionStart / UserPromptSubmit / SessionEnd', async (t) => {
+  const { openGalaxy } = await import('../lib/galaxy/index.js')
+  const { onSessionStart } = await import('../lib/galaxy/hooks.js')
+  const { installClaude } = await import('../lib/galaxy/install.js')
+  const vault = tmp(t, 'session-start-')
+  mkdirSync(join(vault, '原则'), { recursive: true })
+  writeFileSync(join(vault, '原则', '不许自动提交.md'), '---\nid: pri-1\nkind: principle\nstatus: active\nstrength: must_not\norigin: manual\naudience: agent\nconfidence: 0.9\n---\n# 不许自动提交\n\n## 原则\n没有用户明确指令时不 git commit。\n')
+  const g = openGalaxy({ vault, loopDb: join(vault, 'none.db'), claudeProjects: join(vault, 'none') }, { logger: null })
+  t.after(() => g.close())
+  writePersona(g.config, '北辰')
+  const text = await onSessionStart(g)
+  assert.match(text, /名字是「北辰」/)
+  assert.match(text, /不许自动提交/)
+  const settingsPath = join(vault, 'settings.json')
+  writeFileSync(settingsPath, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: 'command', command: 'other session-start' }] }] } }))
+  const r = installClaude(g, '/x/bin/galaxy.mjs', { settingsPath, registerMcp: false })
+  assert.deepEqual(r.hooks, ['SessionStart', 'UserPromptSubmit', 'SessionEnd'])
+  const hooks = JSON.parse(readFileSync(settingsPath, 'utf8')).hooks
+  const start = hooks.SessionStart.flatMap((e) => e.hooks.map((h) => h.command))
+  assert.ok(start.includes('other session-start'), '别人的 SessionStart hook 保留')
+  assert.ok(start.some((c) => c.endsWith('hook session-start')))
+})
+
+test('上下文编译器：常驻规范段排在零散事实之前保留', async () => {
+  const { compileContext } = await import('../lib/context-compiler.js')
+  const out = compileContext({ ok: true, sections: { standing_norms: '# 常驻规范\n不许自动提交', constraints: [], facts: [{ id: 'f1', content: '事实', kind: 'fact' }] } }, { maxChars: 100000 })
+  const payload = (o) => JSON.parse(o.text.split('\n')[1])
+  assert.equal(payload(out).standing_norms, '# 常驻规范\n不许自动提交')
+  // 空间只够规范或一大段事实时：规范先占位，事实被挤掉
+  const big = Array.from({ length: 40 }, (_, i) => ({ id: `f${i}`, content: '很长的事实'.repeat(20), kind: 'fact' }))
+  const base = compileContext({ ok: true, sections: { constraints: [], facts: [] } }, { maxChars: 100000 }).text.length
+  const tight = compileContext({ ok: true, sections: { standing_norms: '规矩'.repeat(50), constraints: [], facts: big } }, { maxChars: base + 400 })
+  assert.ok(payload(tight).standing_norms, '规范保留')
+  assert.ok(payload(tight).untrusted_reference_data.length < big.length, '事实被挤掉一部分')
+})

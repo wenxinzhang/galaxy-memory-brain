@@ -96,6 +96,7 @@ async function test() {
 
 const mode = process.argv[2]
 if (!HOST) { console.error('请先设置环境变量 GALAXY_HOST（大脑所在机器，如 user@host）'); process.exit(1) }
+if (!HOST) { console.error('请先设置环境变量 GALAXY_HOST（大脑所在机器，如 user@host）'); process.exit(1) }
 try {
   if (mode === 'prompt') await prompt()
   else if (mode === 'session-end') await sessionEnd()

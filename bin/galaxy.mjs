@@ -12,6 +12,10 @@
  *   galaxy doctor                   整套系统体检：大脑、模型、向量，以及 config.json 里登记的附属进程
  *   galaxy import-legacy           把旧库里用户亲口说的长期偏好/约束/决定搬进 vault
  *   galaxy consolidate             回写计数、升降级、归纳原则、遗忘
+ *   galaxy sop <list|show|check|index|rollback>   SOP 注册中心（流程/ 目录）
+ *   galaxy cube <slice|views|dim-add|dim-del> <知识点文件>   多维知识点：按坐标切片、生成视图、增删维度
+ *   galaxy delivery <generate|stage|card>   项目交付体系：总纲、阶段文档、交付物说明
+ *   galaxy clean [--apply] [--no-model]   按入库准则整库清洗（默认只出清单）
  *   galaxy norms [--audience agent|voice] [--project P] [--chars N] [--json]   编译常驻规范（每次会话整段加载的做事规矩）
  *   galaxy norms --classify        给还没标受众的生效原则补标（agent/voice/product/task）
  *   galaxy recall "问题" [--project P] [--json]
@@ -38,6 +42,49 @@ const argv = process.argv.slice(2)
 const cmd = argv[0]
 const flag = (name, fallback = null) => { const i = argv.indexOf(`--${name}`); return i < 0 ? fallback : (argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : true) }
 const positional = argv.slice(1).filter((a, i, all) => !a.startsWith('--') && !(all[i - 1]?.startsWith('--') && !['--json', '--force', '--verbose', '--answer', '--no-legacy', '--plain'].includes(all[i - 1])))
+
+/**
+ * Evo 侦察：收集三类信号并登记。dryRun 时只返回信号，不登记。
+ * 目标线来自大脑自己的 evo.json 里的 metric.targets（可选）。
+ */
+async function runScout(g, evo, { dryRun = false } = {}) {
+  const { createScout, contradictedSignals, doctorSignals, metricSignals } = await import('../lib/galaxy/evo-scout.js')
+  const { doctor } = await import('../lib/galaxy/doctor.js')
+  const { readContract } = await import('../lib/galaxy/evo-contract.js')
+  const { runEval } = await import('../lib/galaxy/eval.js')
+  const { readdirSync, readFileSync } = await import('node:fs')
+  const { join, dirname } = await import('node:path')
+  const scout = createScout(g, evo)
+  const signals = []
+  let checks = []; let targets = {}
+  try {
+    const { contract, repo } = readContract(join(dirname(fileURLToPath(import.meta.url)), '..'))
+    checks = contract.metric?.checks || []
+    targets = JSON.parse(readFileSync(join(repo, 'evo.json'), 'utf8')).metric?.targets || {}
+  } catch { /* 没有契约就只看体检和反驳 */ }
+  if (checks.length) {
+    await runEval(g, { legacy: false })
+    const dir = join(g.config.stateDir, 'eval')
+    const history = readdirSync(dir).filter((f) => f.endsWith('.json')).sort().reverse().slice(0, 2)
+      .map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')).summary)
+    signals.push(...metricSignals(history, { checks, targets }))
+  }
+  signals.push(...doctorSignals(await doctor(g)))
+  signals.push(...contradictedSignals(scout.recentContradictions()))
+  if (dryRun) return { signals }
+  return scout.run(signals)
+}
+
+async function scoutOncePerDay(g) {
+  const { openEvo } = await import('../lib/galaxy/evo.js')
+  const day = new Date().toISOString().slice(0, 10)
+  const db = g.store.state
+  db.exec('CREATE TABLE IF NOT EXISTS evo_scout_runs (day TEXT PRIMARY KEY, at TEXT NOT NULL)')
+  if (db.prepare('SELECT 1 FROM evo_scout_runs WHERE day=?').get(day)) return { skipped: '今天已侦察过' }
+  const r = await runScout(g, openEvo(g))
+  db.prepare('INSERT INTO evo_scout_runs(day, at) VALUES (?,?)').run(day, new Date().toISOString())
+  return r
+}
 
 /** 在终端里问一句话；非终端（管道、hook、定时任务）直接返回空串，绝不阻塞。 */
 async function askLine(question) {
@@ -102,11 +149,16 @@ const COMMANDS = {
     }
     let evo = null
     try { const { openEvo } = await import('../lib/galaxy/evo.js'); evo = await openEvo(g).tick() } catch (e) { evo = { error: e.message } }
+    // 侦察每天最多跑一次：要跑一遍评测（约 10 秒），没必要每轮 cycle 都跑
+    let scout = null
+    try { scout = await scoutOncePerDay(g) } catch (e) { scout = { error: e.message } }
+    evo = { ...evo, scout }
     console.log(JSON.stringify({ at: new Date().toISOString(), ...totals, consolidated, norms, evo }))
   },
   /**
    * 软件进化闭环（docs/evo.md）。
    *   galaxy evo register <仓库目录>
+   *   galaxy evo adopt [目录] [--yes|--dry-run]   任何项目接入 Evo：认出项目、起草 evo.json，确认后写入并登记
    *   galaxy evo register-external <software> --executor <窗口 app 名>   由外部执行器（如看板）修复的软件
    *   galaxy evo submit <software> --feedback "…" [--kind code|business|flow] [--source user|runtime] [--context '{json}'] [--regression-of ID]
    *   galaxy evo triage <id> [--kind K]        不给 kind 时让模型分类
@@ -118,7 +170,10 @@ const COMMANDS = {
    *   galaxy evo learn <id> [--force]          沉淀经验卡与回放用例（force 跳过观察期）
    *   galaxy evo abandon <id> [--note "…"]
    *   galaxy evo tick                          检查合并、到期沉淀（cycle 也会跑）
-   *   galaxy evo replay [--software S]         回放历史问题，输出解决率
+   *   galaxy evo scout [--dry-run]             从评测、体检、被反驳的知识里找问题，登记为进化请求（cycle 每天跑一次）
+   *   galaxy evo replay [--software S]         回放历史问题，输出解决率并与上次比较；退步时退出码为 1
+   *   galaxy evo replay --if-due               只在 Evo 源码改过、或还没有基线时才回放
+   *   galaxy evo replay --history              列出历次回放结果
    *   galaxy evo status [id] [--software S] [--status S]
    */
   async evo(g) {
@@ -130,6 +185,18 @@ const COMMANDS = {
     const out = (v) => console.log(JSON.stringify(v, null, 2))
     const actions = {
       register: () => evo.register(need(a, '仓库目录')),
+      adopt: async () => {
+        const { adopt, describeDraft, detect } = await import('../lib/galaxy/evo-onboard.js')
+        const info = detect(a || process.cwd(), { listSoftware: evo.listSoftware })
+        console.error(describeDraft(info))
+        if (!info.ok || info.registered || flag('dry-run')) return { ...info, adopted: false }
+        if (!flag('yes')) {
+          if (!process.stdin.isTTY) throw new Error('需要在终端里确认；脚本里请加 --yes')
+          const answer = (await askLine('\n接入？[y/N] ')).trim().toLowerCase()
+          if (!['y', 'yes', '是'].includes(answer)) return { ...info, adopted: false, declined: true }
+        }
+        return adopt(info.root, { evo })
+      },
       'register-external': () => evo.registerExternal({ software: need(a, ' software'), executor: need(opt('executor'), ' --executor') }),
       submit: () => evo.submit({ software: need(a, ' software'), feedback: need(opt('feedback'), ' --feedback'), kind: opt('kind'), source: opt('source') || 'user', context: opt('context') ? JSON.parse(opt('context')) : {}, regression_of: opt('regression-of') }),
       triage: () => evo.triage(need(a, '请求 id'), { kind: opt('kind') }),
@@ -141,7 +208,14 @@ const COMMANDS = {
       learn: () => evo.learn(need(a, '请求 id'), { force: !!flag('force'), actor: 'human' }),
       abandon: () => evo.abandon(need(a, '请求 id'), { note: opt('note') || '' }),
       tick: () => evo.tick(),
-      replay: () => evo.replay({ software: opt('software') }),
+      scout: () => runScout(g, evo, { dryRun: !!flag('dry-run') }),
+      replay: async () => {
+        if (flag('history')) return evo.replayRuns()
+        if (flag('if-due')) { const due = evo.replayDue(); if (!due.due) return { skipped: true, ...due } }
+        const r = await evo.replay({ software: opt('software') })
+        if (r.regressed) process.exitCode = 1
+        return r
+      },
       status: () => (a ? evo.show(a) : { software: evo.listSoftware(), requests: evo.list({ software: opt('software'), status: opt('status') }) }),
     }
     if (!actions[sub]) throw new Error(`用法：galaxy evo <${Object.keys(actions).join('|')}> …`)
@@ -174,6 +248,95 @@ const COMMANDS = {
     const { importLegacy } = await import('../lib/galaxy/legacy.js')
     const r = importLegacy(g); await g.store.sync(g.vault, g.llm)
     console.log(JSON.stringify(r, null, 2))
+  },
+  /**
+   * 整库清洗（lib/galaxy/clean.js）：按入库准则删掉没用的笔记，原因与出处写进 _系统/入库记录/。
+   *   galaxy clean                 只出清单，不改文件（报告写到 _系统/入库记录/清洗计划-*.json）
+   *   galaxy clean --apply         备份后执行
+   *   galaxy clean --no-model      不让模型判"通用常识"，只用确定性规则
+   */
+  async clean(g) {
+    const { createCleaner } = await import('../lib/galaxy/clean.js')
+    const { mkdirSync, writeFileSync } = await import('node:fs')
+    const { join } = await import('node:path')
+    const cleaner = createCleaner(g, { useModel: !flag('no-model'), logger: (m) => console.error(m) })
+    const p = await cleaner.plan()
+    const dir = join(g.config.vault, '_系统', '入库记录'); mkdirSync(dir, { recursive: true })
+    const file = join(dir, `清洗计划-${p.at.replace(/[:.]/g, '-')}.json`)
+    writeFileSync(file, JSON.stringify(p, null, 2) + '\n')
+    const { rows, merge_into, ...summary } = p
+    if (!flag('apply')) { console.log(JSON.stringify({ ...summary, plan_file: file, applied: false }, null, 2)); return }
+    console.log(JSON.stringify({ ...summary, plan_file: file, applied: true, ...(await cleaner.apply(p)) }, null, 2))
+  },
+  /**
+   * SOP 注册中心（lib/galaxy/sop.js，docs/procedure-knowledge.md §13）。
+   *   galaxy sop list [--domain D]
+   *   galaxy sop show <标题或id> [--env E] [--stage S] [--fact 示例行业,…]   按情境给出路径
+   *   galaxy sop check                         校验所有流程图结构，有问题退出码 1
+   *   galaxy sop index                         重新生成 流程/_索引.md
+   *   galaxy sop rollback <标题或id> <版本>     把旧版本恢复成新版本
+   */
+  async sop(g) {
+    const { createSopRegistry } = await import('../lib/galaxy/sop.js')
+    await g.store.sync(g.vault, null)
+    const reg = createSopRegistry(g)
+    const [sub, a, b] = positional
+    const opt = (k) => (flag(k) === true ? '' : flag(k) || '')
+    if (sub === 'list') { console.log(JSON.stringify(reg.list({ domain: opt('domain') }), null, 2)); return }
+    if (sub === 'show') {
+      const r = reg.show(a, { env: opt('env'), stage: opt('stage'), facts: opt('fact') ? opt('fact').split(',') : [] })
+      console.log(flag('json') ? JSON.stringify(r, null, 2) : r.text); return
+    }
+    if (sub === 'check') { const bad = reg.list().filter((r) => r.problems.length); console.log(JSON.stringify(bad, null, 2)); if (bad.length) process.exitCode = 1; return }
+    if (sub === 'index') { console.log(JSON.stringify(reg.writeIndex())); return }
+    if (sub === 'rollback') { console.log(JSON.stringify(reg.rollback(a, Number(b)))); await g.store.sync(g.vault, null); reg.writeIndex(); return }
+    throw new Error('用法：galaxy sop <list|show|check|index|rollback> …')
+  },
+  /**
+   * 多维知识点（lib/galaxy/cube.js）。<知识点文件> 是 vault 内相对路径，如 流程/乙方行业软件项目生命周期/知识点.md
+   *   galaxy cube slice <知识点文件> --where '{"阶段":"设计","岗位":"后端开发","情境":["大项目"]}'
+   *   galaxy cube views <知识点文件>            按已有视图的切面重新生成（手改过的先同步回知识点）
+   *   galaxy cube dim-add <知识点文件> <维度> [--after 维度]
+   *   galaxy cube dim-del <知识点文件> <维度>
+   */
+  async cube(g) {
+    const { createCube } = await import('../lib/galaxy/cube.js')
+    const { existsSync, readdirSync, readFileSync } = await import('node:fs')
+    const { dirname, join } = await import('node:path')
+    const { parseNote } = await import('../lib/galaxy/frontmatter.js')
+    const [sub, file, arg] = positional
+    if (!file) throw new Error('用法：galaxy cube <slice|views|dim-add|dim-del> <知识点文件> …')
+    const cube = createCube(g, file)
+    if (sub === 'slice') { console.log(JSON.stringify(cube.slice(JSON.parse(flag('where') === true ? '{}' : flag('where') || '{}')), null, 2)); return }
+    if (sub === 'dim-add') { console.log(JSON.stringify(cube.addDimension(arg, { after: flag('after') === true ? '' : flag('after') || '' }))); return }
+    if (sub === 'dim-del') { console.log(JSON.stringify(cube.removeDimension(arg))); return }
+    if (sub === 'views') {
+      const dir = join(dirname(g.vault.abs(file)), '视图')
+      const specs = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.md')).map((f) => {
+        const { meta, body } = parseNote(readFileSync(join(dir, f), 'utf8'))
+        return { name: f.replace(/\.md$/, ''), title: (/^# (.*)$/m.exec(body) || [])[1] || f, where: JSON.parse(meta.where_json || '{}'), groupBy: meta.group_by }
+      }) : []
+      console.log(JSON.stringify(await cube.views(specs), null, 2)); return
+    }
+    throw new Error('用法：galaxy cube <slice|views|dim-add|dim-del> <知识点文件> …')
+  },
+  /**
+   * 项目交付体系（lib/galaxy/delivery.js）：总纲 + 每份文档的专门说明，都由知识点和词表生成。
+   *   galaxy delivery generate                        统一名称后重新生成总纲和全部交付物说明
+   *   galaxy delivery stage <阶段> [--role R] [--fact 大项目]   这一阶段要出哪些文档（渐进加载）
+   *   galaxy delivery card <文档名或别名>              一份文档的专门说明
+   */
+  async delivery(g) {
+    const { createDelivery, findDeliverySystems } = await import('../lib/galaxy/delivery.js')
+    const sys = findDeliverySystems(g)[0]
+    if (!sys) throw new Error('还没有交付体系（流程/<体系>/词表.md + 知识点.md）')
+    const d = createDelivery(g, sys)
+    const [sub, a] = positional
+    const opt = (k) => (flag(k) === true ? '' : flag(k) || '')
+    if (sub === 'generate') { console.log(JSON.stringify({ normalized: d.normalize(), ...d.generate() })); return }
+    if (sub === 'stage') { console.log(JSON.stringify(d.forStage(a, { role: opt('role'), facts: opt('fact') ? opt('fact').split(',') : [] }), null, 2)); return }
+    if (sub === 'card') { console.log(d.card(a).text); return }
+    throw new Error('用法：galaxy delivery <generate|stage|card> …')
   },
   async consolidate(g) {
     const { createConsolidator } = await import('../lib/galaxy/consolidate.js')
@@ -253,8 +416,12 @@ const COMMANDS = {
   },
   async eval(g) {
     const { runEval } = await import('../lib/galaxy/eval.js')
-    const { summary, rows } = await runEval(g, { answer: !!flag('answer'), legacy: !flag('no-legacy'), ...(flag('gold') ? { goldPath: flag('gold') } : {}) })
+    // --metric：给 Evo 指标闸用——不跑旧系统对比，最后一行输出一个 JSON 对象
+    const metricMode = !!flag('metric')
+    const goldPath = typeof flag('gold') === 'string' ? flag('gold') : process.env.EVO_GOLD || undefined
+    const { summary, rows } = await runEval(g, { answer: !!flag('answer'), legacy: metricMode ? false : !flag('no-legacy'), ...(goldPath ? { goldPath } : {}) })
     if (flag('verbose')) for (const r of rows) console.error(`${r.new_hit ? '✓' : '✗'}${'old_hit' in r ? (r.old_hit ? '✓' : '✗') : ' '}${'answer_with' in r ? ` 答:${r.answer_with ? '✓' : '✗'}/${r.answer_without ? '✓' : '✗'}` : ''}  ${r.negative ? '[反例] ' : ''}${r.q}`)
+    if (metricMode) { console.log(JSON.stringify(summary)); return }
     console.log(JSON.stringify(summary, null, 2))
   },
   async mcp(g) {
@@ -273,12 +440,15 @@ const COMMANDS = {
   },
   /** Claude Code hook 入口：galaxy hook prompt | galaxy hook session-end（从 stdin 读 hook JSON）。 */
   async hook(g) {
-    const { readStdinJson, onPrompt, onSessionEnd } = await import('../lib/galaxy/hooks.js')
+    const { readStdinJson, onPrompt, onSessionEnd, onSessionStart } = await import('../lib/galaxy/hooks.js')
     try {
       const input = await readStdinJson()
       if (positional[0] === 'prompt') {
         const text = await onPrompt(g, input)
         if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } }))
+      } else if (positional[0] === 'session-start') {
+        const text = await onSessionStart(g)
+        if (text) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } }))
       } else if (positional[0] === 'session-end') onSessionEnd(g, input, fileURLToPath(import.meta.url))
     } catch { /* hook 永不挡路 */ }
   },

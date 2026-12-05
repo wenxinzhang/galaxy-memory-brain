@@ -1,0 +1,96 @@
+{
+  "software": "galaxy-memory-brain",
+  "base_branch": "main",
+  "editable": [
+    "lib/**",
+    "bin/**",
+    "remote/**",
+    "web/src/**",
+    "web/styles/**",
+    "docs/**",
+    "README.md"
+  ],
+  "protected": [
+    "evo.json",
+    "lib/galaxy/evo.js",
+    "lib/galaxy/evo-run.js",
+    "lib/galaxy/evo-contract.js",
+    "lib/galaxy/evo-metric.js",
+    "lib/galaxy/evo-window.js",
+    "lib/galaxy/eval.js",
+    "tools/evo-metric.mjs",
+    "tests/**",
+    "package.json",
+    "package-lock.json",
+    ".gitignore",
+    ".git/**"
+  ],
+  "test": {
+    "cmd": [
+      "npm",
+      "test"
+    ],
+    "timeout_s": 900
+  },
+  "agent": {
+    "cmd": [
+      "claude",
+      "-p",
+      "{prompt}",
+      "--permission-mode",
+      "acceptEdits",
+      "--allowedTools",
+      "Bash(npm test:*)",
+      "Bash(node --test:*)"
+    ],
+    "timeout_s": 2400
+  },
+  "metric": {
+    "cmd": [
+      "node",
+      "tools/evo-metric.mjs"
+    ],
+    "timeout_s": 900,
+    "checks": [
+      {
+        "key": "new.hit_rate",
+        "better": "higher",
+        "max_regression": 0
+      },
+      {
+        "key": "new.quiet_on_negatives",
+        "better": "higher",
+        "max_regression": 0
+      },
+      {
+        "key": "new.avg_chars",
+        "better": "lower",
+        "max_regression": 150
+      },
+      {
+        "key": "new.noise_chars",
+        "better": "lower",
+        "max_regression": 150
+      }
+    ],
+    "snapshot": {
+      "env": "GALAXY_VAULT",
+      "exclude": [
+        "_原始/**",
+        ".galaxy/evo/**",
+        ".galaxy/eval/**",
+        ".galaxy/logs/**",
+        ".obsidian/**",
+        ".galaxy/*.bak*"
+      ]
+    },
+    "targets": {
+      "new.quiet_on_negatives": 0.75,
+      "new.noise_chars": 300
+    }
+  },
+  "max_attempts": 3,
+  "reviewers": [
+    "fuxing"
+  ]
+}

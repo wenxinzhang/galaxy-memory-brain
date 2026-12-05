@@ -96,6 +96,12 @@ failed / awaiting_review（审核打回）→ 人重新 triage → 再跑；未�
   反馈、契约指纹、base_commit、通过时用的测试命令。
 - `galaxy evo replay [--software]`：对每个用例重新从 base_commit 跑一遍，统计解决率、平均尝试次数、耗时。
   这个数字就是以后判断"Evo 是否在进化"的基线（L3 的前提）。
+- 每次回放写入 `evo_replay_runs`，记下 Evo 源码指纹（`lib/galaxy/evo*.js` 的 sha256）。
+  和同一范围的上一次比较：解决率下降，或上次解决的用例这次没解决，就判为退步，CLI 退出码为 1。
+- 回放用例里存着原版修复的指标（`reference_metric`）。回放通过后再和原版比：每项指标都不比原版差（容差同指标闸）记为 `match`，否则 `below`，
+  没有指标可比记为 `unknown`。结果里的 `at_reference_rate` 是达到原版质量的比例；上次 `match` 的用例这次不是，也算退步。
+- `galaxy evo replay --if-due`：只在 Evo 源码改过、或还没有基线时才回放；`--history` 列出历次结果。
+- 回放会真的调用 Bot，耗时可能几十分钟，所以不放进 `npm test`。`cycle` 里的 `tick` 只在该重跑时输出 `replay_due` 提醒。
 
 ## 6. 入口
 
@@ -132,7 +138,7 @@ MCP（只开两个，写操作仍受 `readOnly` 控制）：`brain_evo_submit`�
 |---|---|
 | P1 | 第 1–4、6–8 节：code 线闭环 |
 | P2 | business / flow 提案：结合动态本体和需求文档做"期望 vs 实现 vs 实际"对比 |
-| P3 | 回放统计成为每次改 Evo 后必跑的基线 |
+| P3 | 回放统计成为每次改 Evo 后必跑的基线（已实现：指纹判断是否该跑、与上次比较、退步非零退出） |
 | P4 | L3：Evo 根据回放结果**提议**改 Skill、诊断策略、模型路由，人批准后生效；契约、评估、权限永不自改 |
 
 ## 10. 外部执行器（看板负责修，Evo 负责观察和学习）
