@@ -15,6 +15,10 @@
  *   galaxy sop <list|show|check|index|rollback>   SOP 注册中心（流程/ 目录）
  *   galaxy cube <slice|views|dim-add|dim-del> <知识点文件>   多维知识点：按坐标切片、生成视图、增删维度
  *   galaxy delivery <generate|stage|card>   项目交付体系：总纲、阶段文档、交付物说明
+ *   galaxy ingest <文件…> [--section 分区]   PDF/Word/PPT/Excel/HTML 摄取进 _参考库
+ *   galaxy lint [--okf] [--json]   知识库内容校验：断链、孤立、快到期、漂移、视图落后、评测原题泄漏
+ *   galaxy verify <标题或id> [--by human:名字]   人工确认一条知识（内容改写后自动失效）
+ *   galaxy correct <标题或id> [--apply]   勘误：其他卡里复述同一说法的标待复核
  *   galaxy clean [--apply] [--no-model]   按入库准则整库清洗（默认只出清单）
  *   galaxy norms [--audience agent|voice] [--project P] [--chars N] [--json]   编译常驻规范（每次会话整段加载的做事规矩）
  *   galaxy norms --classify        给还没标受众的生效原则补标（agent/voice/product/task）
@@ -70,7 +74,7 @@ async function runScout(g, evo, { dryRun = false } = {}) {
     signals.push(...metricSignals(history, { checks, targets }))
   }
   signals.push(...doctorSignals(await doctor(g)))
-  signals.push(...contradictedSignals(scout.recentContradictions()))
+  signals.push(...contradictedSignals(scout.recentContradictions(), scout.recentFeedback()))
   if (dryRun) return { signals }
   return scout.run(signals)
 }
@@ -153,7 +157,16 @@ const COMMANDS = {
     let scout = null
     try { scout = await scoutOncePerDay(g) } catch (e) { scout = { error: e.message } }
     evo = { ...evo, scout }
-    console.log(JSON.stringify({ at: new Date().toISOString(), ...totals, consolidated, norms, evo }))
+    let lintResult = null
+    try { const { lint } = await import('../lib/galaxy/lint.js'); const r = await lint(g); lintResult = { issues: r.issues, errors: r.errors, summary: r.summary } } catch (e) { lintResult = { error: e.message } }
+    try {
+      const { appendLog, writeIndex } = await import('../lib/galaxy/okf-index.js')
+      appendLog(g.config.vault, { source: 'cycle', summary: { 新建: totals.created, 并入: totals.merged, 丢弃: totals.dropped, 升级: consolidated?.promoted || 0, 降级: consolidated?.demoted || 0, 复述待复核: consolidated?.restated || 0, 遗忘: consolidated?.forgotten || 0 } })
+      await g.store.sync(g.vault, null); writeIndex(g)
+    } catch { /* 日志和索引是附加产物，出错不挡 cycle */ }
+    let backup = null
+    try { const { runBackup } = await import('../lib/galaxy/backup.js'); const b = runBackup(g); backup = { created: b.created, removed: b.removed.length } } catch (e) { backup = { error: e.message } }
+    console.log(JSON.stringify({ at: new Date().toISOString(), ...totals, consolidated, norms, evo, lint: lintResult, backup }))
   },
   /**
    * 软件进化闭环（docs/evo.md）。
@@ -266,7 +279,10 @@ const COMMANDS = {
     writeFileSync(file, JSON.stringify(p, null, 2) + '\n')
     const { rows, merge_into, ...summary } = p
     if (!flag('apply')) { console.log(JSON.stringify({ ...summary, plan_file: file, applied: false }, null, 2)); return }
-    console.log(JSON.stringify({ ...summary, plan_file: file, applied: true, ...(await cleaner.apply(p)) }, null, 2))
+    const done = await cleaner.apply(p)
+    const { appendLog } = await import('../lib/galaxy/okf-index.js')
+    appendLog(g.config.vault, { source: 'clean', summary: { 删除: done.deleted, 改链接: done.unlinked } })
+    console.log(JSON.stringify({ ...summary, plan_file: file, applied: true, ...done }, null, 2))
   },
   /**
    * SOP 注册中心（lib/galaxy/sop.js，docs/procedure-knowledge.md §13）。
@@ -337,6 +353,68 @@ const COMMANDS = {
     if (sub === 'stage') { console.log(JSON.stringify(d.forStage(a, { role: opt('role'), facts: opt('fact') ? opt('fact').split(',') : [] }), null, 2)); return }
     if (sub === 'card') { console.log(d.card(a).text); return }
     throw new Error('用法：galaxy delivery <generate|stage|card> …')
+  },
+  /**
+   * 资料摄取（lib/galaxy/ingest.js）：PDF、Word、PPT、Excel、HTML、文本 → _参考库/<分区>/<名称>/原文.md + 来源.md
+   *   galaxy ingest <文件…> [--section 标准规范|模板|访谈与记录|资料] [--name 名称]
+   * 原件不改动；内容没变（SHA-256 相同）就跳过。PDF 需要 pdftotext（brew install poppler）。
+   */
+  async ingest(g) {
+    const { ingestFile } = await import('../lib/galaxy/ingest.js')
+    const opt = (k) => (flag(k) === true ? '' : flag(k) || '')
+    if (!positional.length) throw new Error('用法：galaxy ingest <文件…> [--section 分区] [--name 名称]')
+    const out = []
+    for (const f of positional) {
+      try { out.push({ file: f, ...ingestFile(g, f, { section: opt('section') || '资料', name: positional.length === 1 ? opt('name') : '' }) }) }
+      catch (e) { out.push({ file: f, status: 'error', error: e.message }); process.exitCode = 1 }
+    }
+    console.log(JSON.stringify(out, null, 2))
+  },
+  /**
+   * 知识库内容校验（lib/galaxy/lint.js），只读：断链、孤立实体、快到期、原则漂移、视图落后、评测原题泄漏。
+   *   galaxy lint [--okf] [--json] [--check broken_link]   有 error 级问题时退出码为 1
+   */
+  async lint(g) {
+    const { lint } = await import('../lib/galaxy/lint.js')
+    const r = await lint(g, { okf: !!flag('okf') })
+    const only = flag('check') === true ? '' : flag('check') || ''
+    const items = only ? r.items.filter((i) => i.check === only) : r.items
+    if (flag('json')) console.log(JSON.stringify({ ...r, items }, null, 2))
+    else {
+      console.log(`${r.notes} 条笔记，${r.issues} 个问题（error ${r.errors}）：${Object.entries(r.summary).map(([k, v]) => `${k} ${v}`).join('，') || '无'}`)
+      for (const i of items.slice(0, 50)) console.log(`  [${i.level}] ${i.check}  ${i.path}  ${i.detail}`)
+      if (items.length > 50) console.log(`  …另有 ${items.length - 50} 条，加 --json 看全部`)
+    }
+    if (r.errors) process.exitCode = 1
+  },
+  /**
+   * 人工确认一条知识（OKF 信任分级里的 human-reviewed）：galaxy verify <标题或id> [--by human:名字] [--ref 证据]
+   * 内容之后被改写，这次确认会自动失效，需要重新确认。
+   */
+  async verify(g) {
+    const { addVerification, trustTier, TIER_LABEL } = await import('../lib/galaxy/trust.js')
+    await g.store.sync(g.vault, null)
+    const ref = positional.join(' ')
+    const n = g.store.getNote(ref) || g.store.getByTitle(ref)
+    if (!n) throw new Error(`没有这条知识：${ref}`)
+    const by = flag('by') === true || !flag('by') ? `human:${process.env.USER || 'owner'}` : String(flag('by'))
+    const meta = addVerification(n.meta, { by, ref: flag('ref') === true ? '' : flag('ref') || '' })
+    g.vault.updateMeta(n.path, { verifications: meta.verifications })
+    await g.store.sync(g.vault, null)
+    console.log(JSON.stringify({ title: n.title, tier: TIER_LABEL[trustTier(g.store.getNote(n.id).meta)], by }))
+  },
+  /**
+   * 勘误（lib/galaxy/correct.js）：一条知识错了，找出其他卡里复述同一说法的，标待复核。
+   *   galaxy correct <标题或id>            只出计划
+   *   galaxy correct <标题或id> --apply    执行；_原始/、已归档、生成的视图不动
+   */
+  async correct(g) {
+    const { createCorrector } = await import('../lib/galaxy/correct.js')
+    const c = createCorrector(g)
+    const p = await c.plan(positional.join(' '))
+    const applied = flag('apply') ? await c.apply(p) : false
+    if (applied) { const { appendLog } = await import('../lib/galaxy/okf-index.js'); appendLog(g.config.vault, { source: 'correct', summary: `「${applied.target}」被纠正，${applied.marked} 张复述卡标待复核` }) }
+    console.log(JSON.stringify({ ...p, applied }, null, 2))
   },
   async consolidate(g) {
     const { createConsolidator } = await import('../lib/galaxy/consolidate.js')

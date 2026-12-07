@@ -45,7 +45,7 @@ async function main([mode, ...args]) {
     return
   }
   const [file, ...values] = args
-  if (!file || !['create', 'status', 'evidence', 'list', 'assign', 'experiences', 'identity','decide','decision-status','decision-run','decision-continue','decision-assign','decisions','skills','skill','skill-check','skill-install','skill-context','evo-intake','evo-report','evo-status'].includes(mode)) {
+  if (!file || !['create', 'status', 'evidence', 'list', 'assign', 'experiences', 'identity','decide','decision-status','decision-run','decision-continue','decision-assign','decisions','skills','skill','skill-check','skill-install','skill-context','evo-claim', 'evo-intake','evo-report','evo-status'].includes(mode)) {
     throw new Error('Usage: galaxy-window.mjs connect <window-url> <app> [state-file] | create <state-file> <path> [request-key] | status <state-file> <task-id> | evidence <state-file> <task-id> | list <state-file> | assign <state-file> <task-id> <worker-id>')
   }
   const config = JSON.parse(await readFile(resolve(file), 'utf8'))

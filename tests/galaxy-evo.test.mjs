@@ -38,7 +38,6 @@ function fakeLlm(replies = []) {
 
 function setup(t, { bot = 'good', replies = [], contract = {} } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'galaxy-evo-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const repo = join(dir, 'repo'); const vault = join(dir, 'vault'); const bots = join(dir, 'bots')
   for (const d of [join(repo, 'src'), join(repo, 'tests'), vault, bots]) mkdirSync(d, { recursive: true })
   for (const [name, body] of Object.entries(BOTS)) writeFileSync(join(bots, `${name}.mjs`), `import { readFileSync, writeFileSync } from 'node:fs'\n${body}\n`)
@@ -56,7 +55,10 @@ function setup(t, { bot = 'good', replies = [], contract = {} } = {}) {
   let now = Date.UTC(2026, 11, 4)
   const llm = fakeLlm(replies)
   const g = openGalaxy({ vault, loopDb: join(dir, 'none.db'), claudeProjects: join(dir, 'none'), llm }, { logger: null })
-  t.after(() => g.close())
+  t.after(() => {
+    g.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
   const evo = openEvo(g, { clock: () => now, workRoot: join(dir, 'evo') })
   evo.register(repo)
   return { dir, repo, vault, g, llm, evo, advance: (ms) => { now += ms }, writeContract, branches: () => sh(['branch', '--format=%(refname:short)'], repo).split('\n').filter(Boolean) }
@@ -447,6 +449,13 @@ test('侦察：指标退步/未达目标、体检失败、被反驳的知识各�
   assert.deepEqual(contradictedSignals([{ note_id: 'n1', title: '某条经验', n: 2 }]), [], '少量反驳是数据问题，不交给 Evo')
   const many = Array.from({ length: 6 }, (_, i) => ({ note_id: `n${i}`, title: `经验${i}`, n: 1 }))
   assert.deepEqual(contradictedSignals(many).map((x) => x.key), ['contradicted:batch'])
+  // 批量补提炼：条数够了但只占反馈的一小部分（2026-12-05 实际 19 / 841），不是系统性问题
+  assert.deepEqual(contradictedSignals(many, { notes: 19, contradicted: 19, confirmed: 822 }), [], '反驳占比低于门槛不报警')
+  const high = contradictedSignals(many, { notes: 12, contradicted: 15, confirmed: 30 })
+  assert.deepEqual(high.map((x) => x.key), ['contradicted:batch'], '占比高才报警')
+  assert.equal(high[0].detail.count, 12, '条数用真实的笔记数，不受展示列表只取 10 条的限制')
+  assert.match(high[0].title, /12 条知识被反驳（占反馈 33%）/)
+  assert.deepEqual(contradictedSignals(many, { notes: 3, contradicted: 3, confirmed: 0 }), [], '笔记数不到门槛不报警')
 
   let now = Date.UTC(2026, 11, 4, 3)
   const { g } = setup(t)
@@ -507,4 +516,44 @@ test('回放按原版指标判定修复质量：达到原版 → match；低于�
   const none = await evo.replay({ ids: [req.id], version: 'v3', readCase: () => ({ ...kase, reference_metric: null }) })
   assert.equal(none.results[0].quality, 'unknown')
   assert.equal(none.at_reference_rate, null)
+})
+
+test('窗口显式领取原请求并回报失败，保留同一 ID 且重复操作幂等', async (t) => {
+  const { evo } = setup(t)
+  const { openLinkStore } = await import('../lib/galaxy/link.js')
+  const { createEvoWindow } = await import('../lib/galaxy/evo-window.js')
+  evo.registerExternal({ software: 'acme/board', executor: 'bug-board' })
+  const original = evo.submit({ software: 'acme/board', feedback: '观察者误报', kind: 'code' })
+  const otherRequest = evo.submit({ software: 'acme/board', feedback: '另一个请求', kind: 'code' })
+  const flow = evo.submit({ software: 'acme/board', feedback: '流程建议', kind: 'flow' })
+  const local = evo.submit({ software: 'demo/calc', feedback: '本地请求', kind: 'code' })
+  const store = openLinkStore(':memory:', { evo: createEvoWindow(() => evo) })
+  t.after(() => store.close())
+  const pair = (app) => store.pairWindow({ invite: store.invite('window'), app, name: 'office' })
+  const board = pair('bug-board')
+  const other = pair('codex')
+  const claim = { operation: 'evo-claim', software: 'acme/board', id: original.id, external_key: 'board:task-1' }
+  const send = async (token, body) => store.windowTasks(token, body)
+  await assert.rejects(send(other.token, claim), (e) => e.status === 403)
+  await assert.rejects(send('invalid-token', claim), (e) => e.status === 401)
+  await assert.rejects(send(board.token, { ...claim, id: local.id }), (e) => e.status === 404)
+  await assert.rejects(send(board.token, { ...claim, id: flow.id }), (e) => e.status === 409)
+  assert.equal(evo.show(original.id).attempts, 0)
+  const first = await send(board.token, claim)
+  assert.deepEqual(first, { id: original.id, status: 'delegated', attempts: 0, feedback: original.feedback, duplicate: false })
+  assert.equal((await send(board.token, claim)).duplicate, true)
+  await assert.rejects(send(board.token, { ...claim, external_key: 'board:other' }), (e) => e.status === 409)
+  await assert.rejects(send(board.token, { ...claim, id: otherRequest.id }), (e) => e.status === 409)
+  const report = { operation: 'evo-report', software: claim.software, external_key: claim.external_key,
+    attempt_ref: 'run-1', outcome: 'failed', tests: { exit_code: 1 }, gate: 'fail', final: true }
+  await assert.rejects(send(other.token, report), (e) => e.status === 403)
+  assert.equal((await send(board.token, report)).status, 'failed')
+  assert.equal((await send(board.token, report)).duplicate, true)
+  assert.equal((await send(board.token, claim)).attempts, 1)
+  const result = evo.show(original.id)
+  assert.equal(result.attempts, 1)
+  assert.equal(result.experiments[0].test_exit, 1)
+  assert.deepEqual(JSON.parse(result.experiments[0].detail_json), { tests: { exit_code: 1 }, gate: 'fail', merged: false, final: true })
+  assert.equal(result.events.filter((e) => e.to_status === 'delegated').length, 1)
+  assert.equal(evo.show(otherRequest.id).external_key, null)
 })

@@ -196,6 +196,13 @@ test('自动反馈：助手用 [[标题]] 引用记一次 cited；模型判定�
     assert.equal(after.status, 'needs_review')
     assert.equal(after.meta.contradicted, 1)
     assert.equal(after.meta.uses, 1)
+    // 反驳的判定标准写在提炼提示词里（2026-12-06 星舟回放验证过）：场景不同、证据不足、作用域不同都不算反驳，
+    // 没照笔记做而出错算印证。删掉这段会让误判的反驳回来，压低本来正确的笔记。
+    const system = llm.calls[0][0].content
+    assert.match(system, /## 印证与推翻（feedback）/)
+    assert.match(system, /本次是另一种情况、另一个原因、另一个场景/)
+    assert.match(system, /作用域不同，不是笔记错了/)
+    assert.match(system, /没照笔记做\*\*而出了错、被用户纠正，说明笔记是对的：填 confirmed/)
   } finally { done() }
 })
 
