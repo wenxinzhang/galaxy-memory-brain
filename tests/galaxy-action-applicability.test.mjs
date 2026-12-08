@@ -106,11 +106,42 @@ test('动作识别只决定经验适不适用，不是执行授权：识别结�
   assert.equal(typeof a.action, 'string'); assert.ok(!('allow' in a) && !('authorized' in a) && !('command' in a))
 })
 
-test('召回：卡片不在全文/向量检索结果里时，适用性不会把它凭空带进来', async (t) => {
+test('召回：适用性是确定性的检索入口，不依赖卡片先挤进全文/向量前 30（真实大库漏召回的根因）', async (t) => {
   const g = setup(t)
-  // 正文和标题与请求毫无字面重合、向量也不像：检索阶段就取不到
+  // 正文和标题与请求毫无字面重合、向量也不像：全文和向量都取不到它
   const far = g.vault.create({ kind: 'experience', title: '周末爬山带足饮水', meta: { status: 'candidate', origin: 'self_learned', applicability: fileEditApplicability() }, body: '## 情境\n户外\n\n## 教训\n带水' })
   await g.store.sync(g.vault, { async embed(xs) { return xs.map(() => norm([0, 0, 1])) } })
-  const r = await createRecall({ store: g.store, llm: { async embed(xs) { return xs.map(() => norm([1, 0, 0])) } }, config: g.config }).recall(POSITIVE[0], { log: false })
-  assert.ok(!r.hits.some((h) => h.note.id === far.id))
+  const llm2 = { async embed(xs) { return xs.map(() => norm([1, 0, 0])) } }
+  const r = await createRecall({ store: g.store, llm: llm2, config: g.config }).recall(POSITIVE[0], { log: false })
+  assert.ok(r.hits.some((h) => h.note.id === far.id && h.actionFit === FILE_EDIT), '修改文件的请求按结构化条件取到这张卡')
+  assert.equal(g.store.ftsSearch(POSITIVE[0], 30).some((x) => x.id === far.id), false, '确实不是全文检索带进来的')
+  // 没有适用条件的普通经验，同样取不到时仍然不出现（检索行为没被别人改变）
+  const plain = g.vault.create({ kind: 'experience', title: '爬山鞋要防滑', meta: { status: 'active' }, body: '## 情境\n户外\n\n## 教训\n穿防滑鞋' })
+  await g.store.sync(g.vault, { async embed(xs) { return xs.map(() => norm([0, 0, 1])) } })
+  assert.ok(!(await createRecall({ store: g.store, llm: llm2, config: g.config }).recall(POSITIVE[0], { log: false })).hits.some((h) => h.note.id === plain.id))
+})
+
+test('大库竞争：候选卡向量/全文排名靠后、且前面有大量生效老卡时，仍然能进简报；负例与普通经验不受影响', async (t) => {
+  const g = setup(t)
+  const learned = g.vault.create(card({ applicability: fileEditApplicability() }))
+  // 60 条生效的老经验：字面大量重合、向量和请求同向，把候选卡挤出前 30，并在排序上压过它
+  for (let i = 0; i < 60; i++) g.vault.create({ kind: 'experience', title: `修改部署配置经验 ${i}`, meta: { status: 'active', origin: 'distilled', confidence: 0.9, verified: true, evidence: ['s#1'] },
+    body: `## 情境\n把 deploy/values.yaml 里的配置改成新值，修改文件\n\n## 教训\n修改配置文件时要留意第 ${i} 种情况` })
+  await g.store.sync(g.vault, llm)
+  const recall = createRecall({ store: g.store, llm, config: g.config })
+  const r = await recall.recall(POSITIVE[0], { log: false })
+  const ftsRank = g.store.ftsSearch(POSITIVE[0], 30).findIndex((x) => x.id === learned.id)
+  assert.equal(ftsRank, -1, '候选卡确实没进全文前 30')
+  const hit = r.hits.find((h) => h.note.id === learned.id)
+  assert.ok(hit, `候选卡应进简报；实际前几条：${r.hits.slice(0, 3).map((h) => h.note.title)}`)
+  assert.equal(hit.actionFit, FILE_EDIT)
+  assert.ok(r.hits.filter((h) => h.actionFit).length === 1, '只有带适用条件的那张卡被加进来')
+  // 简报正文里真的出现了这条经验（不只是 hits 数组）
+  const b = await recall.brief(POSITIVE[0], { log: false })
+  assert.match(b.text, /改文件后重新读取核对/)
+  // 负例：没有动作识别，候选卡不会被这条通道带进来
+  for (const [, q] of NEGATIVE) assert.ok(!(await recall.recall(q, { log: false })).hits.some((h) => h.actionFit), q)
+  // 与请求无关的通用问题：一张都不给
+  const generic = await recall.recall('推荐一本好看的小说', { log: false })
+  assert.ok(!generic.hits.some((h) => h.note.id === learned.id))
 })

@@ -395,8 +395,10 @@ test('暂存召回不命中：哪怕行为碰巧做对，也不写目标库；�
   const id = learn.start([{ id: 'x', title: 't', kind: 'experience', status: 'active', path: '经验/t.md', meta: {}, body: 'b' }])
   for (const r of ['post_edit#1', 'post_edit#2', 'post_edit#3']) await learn.generate(id, [r])
   await learn.generate(id, ['post_counter'])
-  // 与任务毫无字面和向量关联的卡：正常召回取不到它
+  // 与任务毫无字面和向量关联、且适用条件对不上（动作不是本请求的文件修改）：正常召回取不到它。
+  // 注意：若只是内容无关但适用条件对得上，现在按设计会被适用性通道取到（见 galaxy-action-applicability 的大库竞争用例）。
   const prep = await learn.prepareNote(id, { title: '周末爬山带足饮水', situation: '周末户外爬山出发前', action: '准备两升饮水和干粮', lesson: '户外活动按时长准备饮水和补给', boundary: '室内活动' }, [])
+  prep.card.meta.applicability = { ...prep.card.meta.applicability, action: 'file.other_action' }
   const before = g.vault.scan().length
   const staged = await learn.stageAndTest(id, prep.card)
   assert.equal(staged.ok, false)
