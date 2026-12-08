@@ -33,6 +33,7 @@
  *   galaxy install-claude          把 MCP 与 hooks 装进 Claude Code
  *   galaxy status
  *   galaxy knowledge-state          从 stdin JSON 显式变更知识状态并留痕
+ *   galaxy self-learn <status|run|reply|report> [--vault 目录]   本地智能体自主学习（默认关闭，只用已核实的本地模型）
  *   galaxy evo <register|submit|triage|run|propose|decide|pr|merged|learn|abandon|tick|replay|status>   软件进化闭环
  */
 import { randomUUID } from 'node:crypto'
@@ -146,6 +147,9 @@ const COMMANDS = {
     if (!totals.busy && (totals.created || totals.merged || totals.feedback || totals.cited)) {
       const { createConsolidator } = await import('../lib/galaxy/consolidate.js')
       consolidated = await createConsolidator(g).run()
+    } else if (!totals.busy) {
+      // 没有新知识也推进上轮留下的待配对片段（向量暂缺、额度用完、模型出错）
+      try { const { createAssociations } = await import('../lib/galaxy/associate.js'); const a = createAssociations(g); if (a.pending()) { await g.store.sync(g.vault, g.llm); consolidated = { associated: await a.buildLinks() } } } catch (e) { consolidated = { associated: { error: e.message } } }
     }
     let norms = null
     if (!totals.busy) {
@@ -605,6 +609,12 @@ const COMMANDS = {
   },
 }
 
+// 自主学习：不经下面的 openGalaxy()（那会带上默认库和云端模型链），自己打开目标库并只接本地模型
+if (cmd === 'self-learn') {
+  try { const { selfLearnCli } = await import('../lib/galaxy/self-learn-cli.js'); const r = await selfLearnCli(argv.slice(1)); if (r && Number.isInteger(r.exit_code)) process.exitCode = r.exit_code }
+  catch (error) { console.error(`galaxy self-learn 失败：${error.code ? `[${error.code}] ` : ''}${error.message}`); process.exitCode = 1 }
+  process.exit()
+}
 if (!COMMANDS[cmd]) {
   console.error(`用法：galaxy <${Object.keys(COMMANDS).join('|')}> …`)
   process.exit(cmd ? 1 : 0)
