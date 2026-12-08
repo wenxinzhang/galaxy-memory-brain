@@ -155,6 +155,85 @@ memory-brain/
 | `contextWindow` | 0（不声明） | 宿主没有模型窗口元数据时的回退 token 窗口；0 = 窗口未知时跳过请求预算拦截，交给宿主压缩 |
 | `reservedOutput` | 2048 | 模型未给出 `maxTokens` 时的回答预留（token） |
 
+## 跨场景联想与本地自学习
+
+两项功能都默认关闭，可独立开启。配置写在目标知识库的 `.galaxy/config.json`，将下面的字段合并到现有 JSON。以下命令在仓库根目录执行，`VAULT` 指向你的知识库。
+
+```sh
+export VAULT=/path/to/your/vault
+```
+
+### 跨场景联想
+
+在配置中加入：
+
+```json
+{
+  "association": {
+    "enabled": true
+  }
+}
+```
+
+运行提炼与巩固，再用简报查看相关候选：
+
+```sh
+GALAXY_VAULT="$VAULT" node bin/galaxy.mjs cycle
+GALAXY_VAULT="$VAULT" node bin/galaxy.mjs brief "这次数据库迁移怎么验证结果？" --project demo
+```
+
+联想沿用知识库已有的提炼和向量配置。开启后，新提炼经验的片段会参与配对。此前已提炼的存量不会自动回填。简报和 MCP 的 `brain_recall` 会显示相关候选及其联想编号。实际采用时，在会话里记录编号（例如 `as-…`）、采取的动作和结果，方便后续提炼核对。默认两次独立成功才会让符合条件的关联形成经验，失败会触发复核。
+
+生活或范围不明的经历默认对工作侧隐藏。经人工确认可以共享时，在该笔记的 YAML 元数据设置 `share_to_work: true`，并在 `share_abstract` 写入允许共享的摘要。工作侧只看到该摘要，标为私密的经历仍受限。
+
+### 本地自学习与导师续行
+
+先启动实际在本机推理的 OpenAI 兼容聊天与向量服务。下面是配置模板，将模型名、端口、程序路径和权重路径替换为本机实际值。顶层 `embedModel` 须与知识库现用的向量模型及 `selfLearn.embed.model` 一致。
+
+```json
+{
+  "embedModel": "your-local-embedding-model",
+  "selfLearn": {
+    "enabled": true,
+    "chat": {
+      "endpoint": "http://127.0.0.1:8080/v1",
+      "model": "your-local-chat-model",
+      "backend": {
+        "command": ["/absolute/path/to/chat-server"],
+        "weights": ["/absolute/path/to/chat-weights"],
+        "requireOpenWeights": true
+      }
+    },
+    "embed": {
+      "endpoint": "http://127.0.0.1:8781/v1/embeddings",
+      "model": "your-local-embedding-model",
+      "backend": {
+        "command": ["/absolute/path/to/embedding-server"],
+        "weights": ["/absolute/path/to/embedding-weights"]
+      }
+    }
+  }
+}
+```
+
+`backend.command` 填监听进程实际执行的程序或脚本的绝对路径，`weights` 填本机权重文件或目录。先用 `status` 检查是否已启用且没有 `backend_error`。学习过程使用经核实的本地模型，后端不可用时会报错停止。
+
+```sh
+node bin/galaxy.mjs self-learn status --vault "$VAULT"
+node bin/galaxy.mjs self-learn run --vault "$VAULT" --source "已有经验、规则或流程的标题"
+node bin/galaxy.mjs self-learn report RUN_ID --vault "$VAULT"
+```
+
+把示例里的标题和运行 ID 换成实际值。第一版演练中文单文件内容修改与写后读回，在临时目录完成操作。候选经过独立场景与只读反例的复测，并验证正常召回后，才会写成候选经验供下次使用。
+
+如果返回 `awaiting_mentor`（退出码 4），查看输出中的求助单路径，人工核对可分享内容和可能冲突的旧经验，取得建议后将其保存为文本，再用同一次运行继续本地复测：
+
+```sh
+node bin/galaxy.mjs self-learn reply RUN_ID --vault "$VAULT" --from claude --file ./reply.txt
+```
+
+`--from` 也可填 `yaoguang`。求助单由人转交，系统保留失败证据。若处理回复时遇到可重试的模型故障，可用相同运行 ID 和导师来源重跑 `reply`，省略 `--file` 以复用已保存的回复。
+
 ## API 摘要
 
 | 路径 | 说明 |
