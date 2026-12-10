@@ -332,7 +332,7 @@ test('窗口接口：只能操作 executor 等于自己 app 名的软件', async
  * 指标闸：玩具软件的"评分"= 数据目录里 score.txt 的数字 × 代码里的倍率。
  * 候选把倍率改小就是退步；指标命令还会往数据目录写文件，用来验证原数据不被碰。
  */
-function metricSetup(t, bot) {
+function metricSetup(t, bot, { targets, max_attempts = 1, diagnose, hide } = {}) {
   const { dir, repo, evo, writeContract } = setup(t, { bot: 'good' })
   const data = join(dir, 'data')
   mkdirSync(data, { recursive: true })
@@ -350,10 +350,25 @@ function metricSetup(t, bot) {
   const bots = join(dir, 'bots')
   writeFileSync(join(bots, 'fix-keep.mjs'), "import { writeFileSync } from 'node:fs'\nwriteFileSync('src/add.js', 'export const add = (a, b) => a + b\\n')\n")
   writeFileSync(join(bots, 'fix-worse.mjs'), "import { writeFileSync } from 'node:fs'\nwriteFileSync('src/add.js', 'export const add = (a, b) => a + b\\n'); writeFileSync('src/weight.js', 'export const weight = 1\\n')\n")
+  // 看了上次失败原因才把分数提上去：用来验证「没达标 → 下一次尝试，原因进提示词」
+  writeFileSync(join(bots, 'fix-after-hint.mjs'), "import { readFileSync, writeFileSync } from 'node:fs'\nwriteFileSync('src/add.js', 'export const add = (a, b) => a + b\\n')\nif (readFileSync(process.argv[2], 'utf8').includes('未达目标线')) writeFileSync('src/weight.js', 'export const weight = 3\\n')\n")
+  // 诊断脚本：读快照里的数据逐题列出，并往数据目录写文件（验证它只碰副本）
+  writeFileSync(join(repo, 'tests', 'diag.mjs'), [
+    "import { readFileSync, writeFileSync } from 'node:fs'",
+    "import { join } from 'node:path'",
+    "const d = process.env.EVO_DATA",
+    "writeFileSync(join(d, 'diag-touched.txt'), 'x')",
+    "if (process.argv[2] === 'fail') { console.error('boom'); process.exit(3) }",
+    "console.log('## 1. [正题] ✗ 分数题')",
+    "console.log('score.txt=' + readFileSync(join(d, 'score.txt'), 'utf8'))",
+  ].join('\n'))
+  // 诊断 Bot：记下自己拿到的数据目录，并往里写文件
+  writeFileSync(join(bots, 'diag-bot.mjs'), "import { writeFileSync } from 'node:fs'\nimport { join } from 'node:path'\nwriteFileSync('src/add.js', 'export const add = (a, b) => a + b\\n')\nwriteFileSync('src/seen.txt', String(process.env.EVO_DATA))\nwriteFileSync('src/hidden.txt', String(existsSync(join(process.env.EVO_DATA, 'secret', 'holdout.json'))))\nwriteFileSync(join(process.env.EVO_DATA, 'bot-touched.txt'), 'x')\n".replace("import { writeFileSync }", "import { existsSync, writeFileSync }"))
   writeContract({
     agent: { cmd: [process.execPath, join(bots, `${bot}.mjs`), '{prompt_file}'], timeout_s: 60 },
-    max_attempts: 1,
-    metric: { cmd: [process.execPath, 'tests/metric.mjs'], timeout_s: 60, checks: [{ key: 'score', better: 'higher' }, { key: 'size', better: 'lower', max_regression: 5 }], snapshot: { env: 'EVO_DATA', exclude: ['ignored/**'] } },
+    max_attempts,
+    ...(diagnose ? { diagnose } : {}),
+    metric: { cmd: [process.execPath, 'tests/metric.mjs'], timeout_s: 60, checks: [{ key: 'score', better: 'higher' }, { key: 'size', better: 'lower', max_regression: 5 }], snapshot: { env: 'EVO_DATA', exclude: ['ignored/**'], ...(hide ? { hide_from_agent: hide } : {}) }, ...(targets ? { targets } : {}) },
   })
   sh(['add', '-A'], repo); sh([...ID, 'commit', '-q', '-m', 'metric'], repo)
   evo.register(repo)
@@ -409,6 +424,137 @@ test('指标契约校验与比较', async () => {
   const missing = compare({ q: { hit: 0.9 }, chars: 1 }, { chars: 1 }, checks)
   assert.equal(missing.ok, false)
   assert.equal(missing.rows[0].why, '指标缺失')
+})
+
+test('目标线：契约校验，键必须在 checks 里、值必须是数字', () => {
+  const base = { software: 'a/b', editable: ['src/**'], test: { cmd: ['npm', 'test'] }, agent: { cmd: ['x', '{prompt}'] } }
+  const metric = { cmd: ['m'], checks: [{ key: 'a', better: 'higher' }] }
+  assert.throws(() => validateContract({ ...base, metric: { ...metric, targets: { b: 1 } } }), /不在 checks 中/)
+  assert.throws(() => validateContract({ ...base, metric: { ...metric, targets: { a: '1' } } }), /必须是数字/)
+  assert.throws(() => validateContract({ ...base, metric: { ...metric, targets: [1] } }), /必须是对象/)
+  assert.deepEqual(validateContract({ ...base, metric: { ...metric, targets: { a: 0.75 } } }).metric.targets, { a: 0.75 })
+})
+
+test('目标线：针对的指标必须达标；其他指标基线已达的不许跌破，基线没达的不强求', async () => {
+  const { compare } = await import('../lib/galaxy/evo-metric.js')
+  const checks = [{ key: 'quiet', better: 'higher', max_regression: 0 }, { key: 'noise', better: 'lower', max_regression: 150 }]
+  const targets = { quiet: 0.75, noise: 300 }
+  // 3/8 没退步，但它就是这次要改的指标 → 不通过
+  const short = compare({ quiet: 0.375, noise: 0 }, { quiet: 0.375, noise: 0 }, checks, { targets, focus: ['quiet'] })
+  assert.equal(short.ok, false, '没退步但没达标不算通过')
+  assert.equal(short.rows[0].why, '未达目标线')
+  assert.equal(compare({ quiet: 0.375, noise: 0 }, { quiet: 0.75, noise: 0 }, checks, { targets, focus: ['quiet'] }).ok, true, '刚好达到目标线算通过')
+  // 不针对它：基线就没达标，只要不退步就行
+  assert.equal(compare({ quiet: 0.375, noise: 0 }, { quiet: 0.375, noise: 0 }, checks, { targets }).ok, true)
+  // 篇幅多 140 在容差内，但从 200 涨到 340 跨过了目标线 300 → 不通过
+  const crossed = compare({ quiet: 1, noise: 200 }, { quiet: 1, noise: 340 }, checks, { targets })
+  assert.equal(crossed.ok, false)
+  assert.equal(crossed.rows[1].why, '未达目标线')
+  // 没给 targets 时行为不变
+  assert.equal(compare({ quiet: 0.375, noise: 200 }, { quiet: 0.375, noise: 340 }, checks).ok, true)
+})
+
+test('目标线：没达标判这次尝试失败，原因进下一次提示词，下一次达标才进待审', async (t) => {
+  const { evo, data } = metricSetup(t, 'fix-after-hint', { targets: { score: 30 }, max_attempts: 2 })
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '分数太低', kind: 'code', context: { metric: 'score' } })
+  const done = await evo.run(req.id)
+  assert.equal(done.status, 'awaiting_review', done.reason)
+  const [first, second] = evo.show(req.id).experiments
+  assert.equal(first.outcome, 'failed')
+  assert.match(first.reason, /指标未达目标线：\n✗ score：20 → 20（\+0） 目标 ≥ 30 未达/)
+  assert.equal(second.outcome, 'passed')
+  assert.match(done.reason, /score：20 → 30（\+10） 目标 ≥ 30 已达/)
+})
+
+test('诊断：契约校验，必须同时配 metric，max_chars 有上下限', () => {
+  const base = { software: 'a/b', editable: ['src/**'], test: { cmd: ['npm', 'test'] }, agent: { cmd: ['x', '{prompt}'] } }
+  const metric = { cmd: ['m'], checks: [{ key: 'a', better: 'higher' }] }
+  assert.throws(() => validateContract({ ...base, diagnose: { cmd: ['d'] } }), /需要同时配置 metric/)
+  assert.throws(() => validateContract({ ...base, metric, diagnose: { cmd: ['d'], max_chars: 10 } }), /500–50000/)
+  assert.throws(() => validateContract({ ...base, metric, diagnose: { cmd: [] } }), /diagnose\.cmd/)
+  assert.equal(validateContract({ ...base, metric, diagnose: { cmd: ['d'] } }).diagnose.max_chars, 8000)
+})
+
+test('诊断：基线诊断写进提示词，Bot 拿快照私有副本当数据目录，真实数据不被碰', async (t) => {
+  const { repo, evo, data } = metricSetup(t, 'diag-bot', { diagnose: { cmd: [process.execPath, 'tests/diag.mjs'], timeout_s: 60 } })
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  const done = await evo.run(req.id)
+  assert.equal(done.status, 'awaiting_review', done.reason)
+  const prompt = readFileSync(join(evo.root, 'logs', req.id, '1', 'prompt.md'), 'utf8')
+  assert.match(prompt, /## 基线诊断[\s\S]*score\.txt=10/)
+  assert.match(prompt, /tests\/diag\.mjs/, '提示词告诉 Bot 怎么复跑诊断')
+  const seen = spawnSync('git', ['show', `${done.branch}:src/seen.txt`], { cwd: repo, encoding: 'utf8' }).stdout
+  assert.ok(seen && seen !== data, 'Bot 的数据目录是副本，不是真实数据')
+  for (const f of ['diag-touched.txt', 'bot-touched.txt', 'touched.txt']) assert.ok(!existsSync(join(data, f)), `${f} 不应写进真实数据`)
+  assert.ok(existsSync(join(evo.root, 'logs', req.id, 'baseline-diagnose.log')), '完整诊断输出留在日志')
+})
+
+test('留出数据：Bot 的副本里删掉 hide_from_agent，诊断和指标闸照常看得到', async (t) => {
+  const { repo, evo, data } = metricSetup(t, 'diag-bot', { diagnose: { cmd: [process.execPath, 'tests/diag.mjs'], timeout_s: 60 }, hide: ['secret/**'] })
+  mkdirSync(join(data, 'secret'), { recursive: true })
+  writeFileSync(join(data, 'secret', 'holdout.json'), '[]')
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  const done = await evo.run(req.id)
+  assert.equal(done.status, 'awaiting_review', done.reason)
+  const hidden = spawnSync('git', ['show', `${done.branch}:src/hidden.txt`], { cwd: repo, encoding: 'utf8' }).stdout
+  assert.equal(hidden, 'false', 'Bot 看不到留出文件')
+  assert.ok(existsSync(join(data, 'secret', 'holdout.json')), '真实数据里的留出文件还在')
+  assert.match(readFileSync(join(evo.root, 'logs', req.id, '1', 'prompt.md'), 'utf8'), /留出题判分/)
+})
+
+test('诊断：诊断命令失败不挡实验，提示词写明原因', async (t) => {
+  const { evo, data } = metricSetup(t, 'fix-keep', { diagnose: { cmd: [process.execPath, 'tests/diag.mjs', 'fail'], timeout_s: 60 } })
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  assert.equal((await evo.run(req.id)).status, 'awaiting_review')
+  assert.match(readFileSync(join(evo.root, 'logs', req.id, '1', 'prompt.md'), 'utf8'), /诊断没跑成：诊断命令失败（退出码 3）：boom/)
+})
+
+test('回放多次：按达标次数判定，碰巧成功一次不算解决；次数不同的回放不互相比较', async (t) => {
+  const { dir, repo, vault, evo, writeContract } = setup(t)
+  // 时灵时不灵的 Bot：第 1、4、7… 次改对，其余改错
+  const counter = join(dir, 'count.txt')
+  writeFileSync(join(dir, 'bots', 'flaky.mjs'), `import { existsSync, readFileSync, writeFileSync } from 'node:fs'\nconst f = ${JSON.stringify(counter)}\nconst n = existsSync(f) ? Number(readFileSync(f, 'utf8')) : 0\nwriteFileSync(f, String(n + 1))\nwriteFileSync('src/add.js', n % 3 === 0 ? 'export const add = (a, b) => a + b\\n' : 'export const add = (a, b) => a * b\\n')\n`)
+  writeContract({ agent: { cmd: [process.execPath, join(dir, 'bots', 'flaky.mjs'), '{prompt_file}'], timeout_s: 60 }, max_attempts: 1 })
+  sh(['add', '-A'], repo); sh([...ID, 'commit', '-q', '-m', 'flaky'], repo)
+  evo.register(repo)
+  const caseDir = join(vault, '_系统', '评测', 'evo-replay')
+  mkdirSync(caseDir, { recursive: true })
+  const kase = { id: 'case-flaky', software: 'demo/calc', feedback: '2+3 显示 -1', context: {}, base_commit: sh(['rev-parse', 'HEAD'], repo).trim(), contract_fingerprint: evo.listSoftware()[0].fingerprint }
+  writeFileSync(join(caseDir, 'case-flaky.json'), JSON.stringify(kase))
+
+  await assert.rejects(() => evo.replay({ ids: [kase.id], runs: 0 }), /1–10/)
+  await assert.rejects(() => evo.replay({ ids: [kase.id], runs: 3, minPass: 4 }), /1–3/)
+
+  const majority = await evo.replay({ ids: [kase.id], runs: 3 })
+  assert.equal(majority.min_pass, 2, '默认过半')
+  assert.equal(majority.results[0].passes, 1)
+  assert.equal(majority.results[0].solved, false, '3 次只成 1 次不算解决')
+  assert.equal(majority.results[0].requests.length, 3)
+  assert.equal(majority.solve_rate, 0)
+  assert.match(majority.scope, /\|runs:3\/2$/)
+
+  const lenient = await evo.replay({ ids: [kase.id], runs: 3, minPass: 1 })
+  assert.equal(lenient.results[0].passes, 1)
+  assert.equal(lenient.results[0].solved, true)
+  assert.equal(lenient.baseline, null, '门槛不同，不和上一次比较')
+  assert.equal(evo.list({ status: 'abandoned' }).length, 6, '每次回放请求跑完都放弃')
+  assert.equal(evo.list({ status: 'awaiting_review' }).length, 0)
+})
+
+test('目标线：不针对该指标的请求，基线没达标不挡通过', async (t) => {
+  const { evo, data } = metricSetup(t, 'fix-keep', { targets: { score: 30 } })
+  process.env.EVO_DATA = data
+  t.after(() => { delete process.env.EVO_DATA })
+  const req = evo.submit({ software: 'demo/calc', feedback: '加法错了', kind: 'code' })
+  assert.equal((await evo.run(req.id)).status, 'awaiting_review')
 })
 
 test('通知：待审核 / 失败 / 已沉淀各发一次，回放与中间状态不发，发送失败不挡状态', async (t) => {

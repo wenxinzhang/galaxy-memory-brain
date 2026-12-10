@@ -342,6 +342,25 @@ test('本体：零散类型归并成规范类型并写成可手改的表；人�
   } finally { done() }
 })
 
+test('本体：模型把「叫法：实例」整行抄回来、或大小写不同时，照样归进已有类型', async () => {
+  const { growOntology, readTypes } = await import('../lib/galaxy/ontology.js')
+  const { g, dir, done } = setup([{ types: [
+    { name: '软件项目', description: '代码仓库或应用', aliases: ['代码仓库：公司内网代码库'] },
+    { name: '工具', description: '命令行程序', aliases: ['软件工具: Apifox', 'cli'] },
+  ] }])
+  try {
+    mkdirSync(join(dir, '_本体'), { recursive: true })
+    writeFileSync(join(dir, '_本体', '类型.md'), '# 类型\n\n| 类型 | 定义 | 归并的叫法 | 实体数 |\n|---|---|---|---|\n| 软件项目 | 代码仓库或应用 | 项目 | 0 |\n| 工具 | 命令行程序 |  | 0 |\n')
+    g.vault.create({ kind: 'entity', title: '公司内网代码库', meta: { status: 'active', type: '代码仓库' }, body: '仓库' })
+    g.vault.create({ kind: 'entity', title: 'Apifox', meta: { status: 'active', type: '软件工具' }, body: '接口工具' })
+    g.vault.create({ kind: 'entity', title: 'galaxy', meta: { status: 'active', type: 'CLI' }, body: '命令' })
+    const r = await growOntology(g)
+    assert.deepEqual([r.new_types, r.retyped, r.unmapped], [0, 3, []])
+    assert.equal(g.vault.read('实体/Apifox.md').meta.type, '工具')
+    assert.deepEqual(readTypes(g.config).find((t) => t.name === '工具').aliases, ['软件工具', 'CLI'])
+  } finally { done() }
+})
+
 test('统一原始层：智能体自记的原话、学习笔记、旧忆核归档都能读成对话；出处可回查', async () => {
   const { appendInbox, listAllConversations, resolveRef } = await import('../lib/galaxy/l0.js')
   const { DatabaseSync } = await import('node:sqlite')

@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openGalaxy } from '../lib/galaxy/index.js'
+import { loadGold } from '../lib/galaxy/eval.js'
 
 const VARIANTS = {
   base: {},
@@ -27,7 +28,7 @@ const VARIANTS = {
 
 const probe = openGalaxy({}, { logger: null })
 const vault = probe.config.vault
-const goldAll = JSON.parse(readFileSync(join(vault, '_系统', '评测', 'gold.json'), 'utf8'))
+const goldAll = loadGold(vault) // 公开 + 留出两份都要（A/B 半仍按下面的哈希另分）
 probe.close()
 const half = (q) => (createHash('sha256').update(q).digest()[0] % 2 ? 'B' : 'A')
 

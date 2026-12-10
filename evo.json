@@ -19,6 +19,7 @@
     "lib/galaxy/evo-window.js",
     "lib/galaxy/eval.js",
     "tools/evo-metric.mjs",
+    "tools/evo-diagnose.mjs",
     "tests/**",
     "package.json",
     "package-lock.json",
@@ -41,7 +42,9 @@
       "acceptEdits",
       "--allowedTools",
       "Bash(npm test:*)",
-      "Bash(node --test:*)"
+      "Bash(node --test:*)",
+      "Bash(node tools/evo-diagnose.mjs:*)",
+      "Bash(node tools/evo-metric.mjs:*)"
     ],
     "timeout_s": 2400
   },
@@ -71,6 +74,16 @@
         "key": "new.noise_chars",
         "better": "lower",
         "max_regression": 150
+      },
+      {
+        "key": "split.holdout.hit_rate",
+        "better": "higher",
+        "max_regression": 0
+      },
+      {
+        "key": "split.holdout.quiet_on_negatives",
+        "better": "higher",
+        "max_regression": 0
       }
     ],
     "snapshot": {
@@ -81,13 +94,25 @@
         ".galaxy/eval/**",
         ".galaxy/logs/**",
         ".obsidian/**",
-        ".galaxy/*.bak*"
+        ".galaxy/*.bak*",
+        ".galaxy/backups/**"
+      ],
+      "hide_from_agent": [
+        "_系统/评测/gold-留出.json"
       ]
     },
     "targets": {
       "new.quiet_on_negatives": 0.75,
       "new.noise_chars": 300
     }
+  },
+  "diagnose": {
+    "cmd": [
+      "node",
+      "tools/evo-diagnose.mjs"
+    ],
+    "timeout_s": 900,
+    "max_chars": 8000
   },
   "max_attempts": 3,
   "reviewers": [

@@ -50,7 +50,9 @@ function ask(args, input, timeoutMs) {
 }
 
 async function prompt() {
-  const input = await readStdin()
+  let input = await readStdin()
+  // 带上本机名：记忆中心据此判断提问来自哪台机器（环境），只适用于别的机器的经验不会被注入
+  try { input = JSON.stringify({ ...JSON.parse(String(input).replace(/^﻿/, '') || '{}'), machine: hostname() }) } catch { /* 原样转发 */ }
   const out = await ask('hook prompt', input, 9000)
   if (out.trim()) process.stdout.write(out)
 }

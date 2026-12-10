@@ -84,7 +84,16 @@ failed / awaiting_review（审核打回）→ 人重新 triage → 再跑；未�
    - 没有改动、改写了基线历史 → 判失败。
    - 改动触及 `protected` 或不在 `editable` 内 → 判失败，不跑测试。所以测试文件在验收时一定是基线版本。
    - 把改动整理成一个相对基线的提交，再运行 `test.cmd`，以退出码为准。
+   - 配了 `metric` 时再过指标闸：基线和候选在同一份数据快照上各跑一次，逐项不许退步超过 `max_regression`。
+   - 目标线 `metric.targets`（如 `{"new.noise_chars": 300}`）：请求针对的指标（`context.metric`，侦察提交的取 `context.key`）
+     必须达到目标线，"没退步但没达标"判这次尝试失败；其他有目标线的指标，基线已达到的不许跌破（容差内也不行），基线没达到的不强求。
    - 失败原因和测试输出末尾会写进下一次尝试的提示词。
+   - 评测集分两份（E1）：公开题在 `_系统/评测/gold.json`，留出题在 `gold-留出.json`，按题面哈希固定划分（`galaxy gold split` 迁移，先备份）。
+     指标闸两份都算，`split.public` / `split.holdout` 分开报；契约 `metric.snapshot.hide_from_agent` 把留出文件从 Bot 的副本里删掉，
+     诊断也只列公开题。Bot 照着公开题硬改，留出题的分数会露馅。
+   - 诊断 `diagnose`（可选，必须同时配 `metric`）：Bot 动手前，在基线 worktree 和指标快照上跑一次，逐题列出召回内容、
+     相似度和入选原因，按 `max_chars` 截断后写进提示词，完整输出留在 `logs/<id>/baseline-diagnose.log`。诊断失败不挡实验，只在提示词里写明原因。
+     Bot 运行时，快照环境变量指向一份私有副本，它可以自己复跑诊断和指标，但碰不到真实数据。大脑用的是 `tools/evo-diagnose.mjs`（受保护）。
 5. 通过 → `awaiting_review`，在本地分支提交。**推送和建 PR 只由人执行 `galaxy evo pr <id>` 触发**，Evo 永不自动合并。
 
 ## 5. 沉淀与回放
@@ -101,6 +110,9 @@ failed / awaiting_review（审核打回）→ 人重新 triage → 再跑；未�
 - 回放用例里存着原版修复的指标（`reference_metric`）。回放通过后再和原版比：每项指标都不比原版差（容差同指标闸）记为 `match`，否则 `below`，
   没有指标可比记为 `unknown`。结果里的 `at_reference_rate` 是达到原版质量的比例；上次 `match` 的用例这次不是，也算退步。
 - `galaxy evo replay --if-due`：只在 Evo 源码改过、或还没有基线时才回放；`--history` 列出历次结果。
+- `galaxy evo replay --runs N [--min-pass M]`：Bot 每次的结果不一样，所以每个用例可以跑 N 次（1–10）。
+  达标次数 ≥ M（默认过半）才算解决，达到原版质量也按同样的次数判。结果里有 `passes` / `matches` / `requests`。
+  跑多次的结果只和同样 N、M 的上一次比较（scope 带 `|runs:N/M`），不和单次回放混在一起。
 - 回放会真的调用 Bot，耗时可能几十分钟，所以不放进 `npm test`。`cycle` 里的 `tick` 只在该重跑时输出 `replay_due` 提醒。
 
 ## 6. 入口

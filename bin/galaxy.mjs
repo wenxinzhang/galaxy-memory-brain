@@ -189,6 +189,7 @@ const COMMANDS = {
    *   galaxy evo tick                          检查合并、到期沉淀（cycle 也会跑）
    *   galaxy evo scout [--dry-run]             从评测、体检、被反驳的知识里找问题，登记为进化请求（cycle 每天跑一次）
    *   galaxy evo replay [--software S]         回放历史问题，输出解决率并与上次比较；退步时退出码为 1
+   *   galaxy evo replay --runs 3 [--min-pass 2]  每个用例跑多次，达标次数够才算解决（默认过半）
    *   galaxy evo replay --if-due               只在 Evo 源码改过、或还没有基线时才回放
    *   galaxy evo replay --history              列出历次回放结果
    *   galaxy evo status [id] [--software S] [--status S]
@@ -229,7 +230,8 @@ const COMMANDS = {
       replay: async () => {
         if (flag('history')) return evo.replayRuns()
         if (flag('if-due')) { const due = evo.replayDue(); if (!due.due) return { skipped: true, ...due } }
-        const r = await evo.replay({ software: opt('software') })
+        const int = (name) => (opt(name) === undefined ? undefined : Number(opt(name)))
+        const r = await evo.replay({ software: opt('software'), runs: int('runs') ?? 1, minPass: int('min-pass') })
         if (r.regressed) process.exitCode = 1
         return r
       },
@@ -505,6 +507,17 @@ const COMMANDS = {
     if (flag('verbose')) for (const r of rows) console.error(`${r.new_hit ? '✓' : '✗'}${'old_hit' in r ? (r.old_hit ? '✓' : '✗') : ' '}${'answer_with' in r ? ` 答:${r.answer_with ? '✓' : '✗'}/${r.answer_without ? '✓' : '✗'}` : ''}  ${r.negative ? '[反例] ' : ''}${r.q}`)
     if (metricMode) { console.log(JSON.stringify(summary)); return }
     console.log(JSON.stringify(summary, null, 2))
+  },
+  /**
+   * galaxy gold split    把 gold.json 里按哈希划到留出的题搬进 gold-留出.json（E1，可重复执行，先备份）
+   * galaxy gold accept   把 gold-候选.json 里人留下的题并进金标集（已有的题跳过，可重复执行）
+   */
+  async gold(g) {
+    const [sub] = positional
+    const { splitGold, acceptCandidates } = await import('../lib/galaxy/gold-mine.js')
+    if (sub === 'split') return console.log(JSON.stringify(splitGold(g.config.vault), null, 2))
+    if (sub === 'accept') return console.log(JSON.stringify(acceptCandidates(g.config.vault), null, 2))
+    throw new Error('用法：galaxy gold split | galaxy gold accept')
   },
   async mcp(g) {
     const { serveMcp } = await import('../lib/galaxy/mcp.js')

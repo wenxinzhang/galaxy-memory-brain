@@ -1,13 +1,12 @@
 #!/bin/sh
 # 自主学习真实验收：临时 vault + 本机真实模型，走正常入口 `galaxy self-learn run`。
-# 不碰正式库：只从正式库**只读拷贝**指定的素材笔记到临时库。请使用合成或获准用于测试的素材。
-# 用法：tools/self-learn-acceptance.sh <素材标题…>   退出码 0 通过 / 1 CLI 失败 / 2 无有效学习 / 3 未泛化
-#   环境变量：SRC_VAULT（素材库目录）、SELF_LEARN_CONFIG（本地模型配置 JSON）、KEEP=1 保留临时库、OUT=结果文件（默认 scratch/self-learn-acceptance-<时间>.json）
+# 不碰正式库：只从正式库**只读拷贝**指定的素材笔记到临时库。可由助手原样复跑。
+# 用法：tools/self-learn-acceptance.sh [素材标题…]   退出码 0 通过 / 1 CLI 失败 / 2 无有效学习 / 3 未泛化
+#   环境变量：SRC_VAULT（默认 ~/GalaxyVault）、KEEP=1 保留临时库、OUT=结果文件（默认 scratch/self-learn-acceptance-<时间>.json）
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-: "${SRC_VAULT:?请设置素材库目录 SRC_VAULT}"
-: "${SELF_LEARN_CONFIG:?请设置包含 selfLearn.chat 和 selfLearn.embed 的本地配置文件}"
-[ "$#" -gt 0 ] || { echo "请指定至少一个素材标题" >&2; exit 1; }
+SRC_VAULT="${SRC_VAULT:-$HOME/GalaxyVault}"
+[ $# -gt 0 ] || set -- "飞书记录更新后需按ID读回验证"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/galaxy-self-learn-accept.XXXXXX")"
 OUT="${OUT:-$ROOT/scratch/self-learn-acceptance-$(date +%Y%m%d-%H%M%S).json}"
 mkdir -p "$TMP/.galaxy" "$(dirname "$OUT")"
@@ -18,14 +17,19 @@ for t in "$@"; do
   rel="${f#$SRC_VAULT/}"; mkdir -p "$TMP/$(dirname "$rel")"; cp "$f" "$TMP/$rel"
   SOURCES="${SOURCES:+$SOURCES,}$t"
 done
-# 仅复制本地学习配置，不引入常规模型链或其他服务配置。
-node --input-type=module -e '
-import { readFileSync, writeFileSync } from "node:fs"
-const [source, dest] = process.argv.slice(1)
-const { selfLearn } = JSON.parse(readFileSync(source, "utf8"))
-if (!selfLearn?.chat?.endpoint || !selfLearn?.embed?.endpoint) throw new Error("缺少本地聊天或向量配置")
-writeFileSync(dest, JSON.stringify({ selfLearn: { ...selfLearn, enabled: true }, llmChain: [] }), { mode: 0o600 })
-' "$SELF_LEARN_CONFIG" "$TMP/.galaxy/config.json"
+# 本机模型与后端身份（核实依据：监听进程程序路径 + 本机权重文件）。换机器时改这几行。
+STRATA_CTL="$(ls -d "$HOME"/.local/share/strata/components/control/*/strata.py 2>/dev/null | tail -1)"
+WEIGHTS="$HOME/.local/share/strata/Strata-data/metal/unsloth-ud-q4_k_xl-metal.gguf"
+EMBED_PY="$HOME/dsh-workspace/fuxing-study/embed_server.py"
+EMBED_W="${TMPDIR:-/tmp}/fastembed_cache/models--Qdrant--bge-small-zh-v1.5"
+cat > "$TMP/.galaxy/config.json" <<EOF
+{ "embedModel": "bge-small-zh-v1.5", "embedEndpoint": "http://127.0.0.1:8781/v1/embeddings", "llmChain": [],
+  "selfLearn": { "enabled": true, "maxReflections": 2, "maxOps": 12,
+    "chat": { "endpoint": "http://127.0.0.1:8080/v1", "model": "qwen3.8-flash-next", "maxTokens": 4000,
+      "backend": { "command": ["$STRATA_CTL"], "weights": ["$WEIGHTS"], "requireOpenWeights": true } },
+    "embed": { "endpoint": "http://127.0.0.1:8781/v1/embeddings", "model": "bge-small-zh-v1.5",
+      "backend": { "command": ["$EMBED_PY"], "weights": ["$EMBED_W"] } } } }
+EOF
 cd "$ROOT"
 node bin/galaxy.mjs self-learn status --vault "$TMP" > "$TMP/status.json" || true
 set +e
