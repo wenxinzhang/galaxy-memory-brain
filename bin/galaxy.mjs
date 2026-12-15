@@ -572,6 +572,121 @@ const COMMANDS = {
     return r.text.length
   },
   /** 身份：soul.md + user.md 全文（去掉「## 来源」小节），给各入口在会话开始时整段加载。只读，不写 identity_versions。 */
+  /**
+   * 主助手协作（身份取自环境变量 GALAXY_PRINCIPAL，由宿主启动时给出）：
+   *   galaxy partner init      首次初始化：所有者取自 <库>/.galaxy/config.json 的 partnerOwner，且 GALAXY_PRINCIPAL 必须与之一致；已有所有者则拒绝
+   *   galaxy partner grant <调用者> [--roles a,b] [--projects p1,p2] [--can teach,assign,sign] [--owner] [--revoke]   只有授权表里的所有者能做
+   *   galaxy partner <whoami|context|teach|confirm|correct|feedback|assign|receipt|signoff|cancel|tasks|promote|metrics|replay|report> [--args JSON]
+   *   不给 --args 时从 stdin 读 JSON 参数。拒绝时输出 {ok:false, signal} 并以 2 退出。
+   */
+  async partner(g) {
+    const { createPartner, writeGrant, initOwner } = await import('../lib/galaxy/partner.js')
+    const sub = positional[0]
+    const csv = (v) => (typeof v === 'string' ? v.split(',').map((x) => x.trim()).filter(Boolean) : [])
+    const refuse = (e) => { if (!e.signal) throw e; console.log(JSON.stringify({ ok: false, signal: e.signal, message: e.message, ...e.extra }, null, 2)); process.exitCode = 2 }
+    // 授权写入口：发起者身份只认 GALAXY_PRINCIPAL，未设置、空白、未知、非所有者一律拒绝（退出码 2），授权表不动
+    const actor = process.env.GALAXY_PRINCIPAL || ''
+    if (sub === 'init') {
+      try { console.log(JSON.stringify(initOwner(g.config, actor), null, 2)) } catch (e) { refuse(e) }
+      return
+    }
+    if (sub === 'grant') {
+      try {
+        console.log(JSON.stringify(writeGrant(g.config, actor, positional[1], { roles: csv(flag('roles')), projects: csv(flag('projects')), can: csv(flag('can')), owner: flag('owner') === true, revoke: flag('revoke') === true }), null, 2))
+      } catch (e) { refuse(e) }
+      return
+    }
+    // 本地记忆来源（只有本人能登记）与同步：
+    //   galaxy partner source add <名> --path 目录 [--format daily-lines|claude-memory] [--share] [--confirmed] [--route 关键词=岗位|岗位 …] [--audience 岗位,…] [--project 项目]
+    //   galaxy partner source remove <名> | list
+    //   galaxy partner memsync [--source 名] [--dry-run]     首次先 --dry-run 预览存量；之后按变化同步
+    //   galaxy partner memsync-status                        诊断详情（只给本人）
+    if (sub === 'source' || sub === 'memsync' || sub === 'memsync-status') {
+      const { writeSource, readSources, createMemsync } = await import('../lib/galaxy/memsync.js')
+      const multi = (k) => { const i = process.argv.indexOf(`--${k}`); const out = []; for (let j = i; j >= 0 && j < process.argv.length; j++) { if (process.argv[j] === `--${k}` && process.argv[j + 1] && !process.argv[j + 1].startsWith('--')) out.push(process.argv[j + 1]) } return out }
+      try {
+        if (sub === 'source') {
+          const [, op, name] = positional
+          if (op === 'list') { const { principalOf } = await import('../lib/galaxy/partner.js'); if (!principalOf(g.config, actor).owner) throw Object.assign(new Error('只有本人能查看来源配置'), { signal: 'permission_denied' }); console.log(JSON.stringify(readSources(g.config), null, 2)); return }
+          if (!['add', 'remove'].includes(op)) throw new Error('用法：galaxy partner source <add|remove|list> <名> …')
+          console.log(JSON.stringify(writeSource(g.config, actor, name, { path: typeof flag('path') === 'string' ? flag('path') : '', format: typeof flag('format') === 'string' ? flag('format') : 'daily-lines',
+            share: flag('share') === true, confirmed: flag('confirmed') === true, routes: multi('route'), audience: csv(flag('audience')), project: typeof flag('project') === 'string' ? flag('project') : '', remove: op === 'remove' }), null, 2))
+          return
+        }
+        const m = createMemsync({ config: g.config, vault: g.vault, store: g.store, llm: g.llm })
+        console.log(JSON.stringify(sub === 'memsync' ? await m.sync({ source: typeof flag('source') === 'string' ? flag('source') : '', dry_run: flag('dry-run') === true }) : m.status(), null, 2))
+      } catch (e) { refuse(e) }
+      return
+    }
+    let args = {}
+    const raw = typeof flag('args') === 'string' ? flag('args') : (!process.stdin.isTTY ? await new Promise((res) => { let t = ''; process.stdin.on('data', (c) => { t += c }); process.stdin.on('end', () => res(t)) }) : '')
+    if (raw.trim()) args = JSON.parse(raw)
+    const p = createPartner({ config: g.config, vault: g.vault, store: g.store, llm: g.llm })
+    if (typeof p[sub] !== 'function') throw new Error(`未知子命令：${sub}`)
+    try { console.log(JSON.stringify(await p[sub](args), null, 2)) } catch (e) {
+      if (!e.signal) throw e
+      console.log(JSON.stringify({ ok: false, signal: e.signal, message: e.message, ...e.extra }, null, 2)); process.exitCode = 2
+    }
+  },
+  /**
+   * 主助手委托（第二阶段）：身份同样只认 GALAXY_PRINCIPAL；执行者、验收者、通知通道只认本机 config.json。
+   *   galaxy delegate <delegate|testrun|verify|candidates|status|growth> [--args JSON]
+   *   拒绝或停下时输出 signal；拒绝以 2 退出。
+   */
+  async delegate(g) {
+    const { createDelegate } = await import('../lib/galaxy/delegate.js')
+    const sub = positional[0] || 'delegate'
+    let args = {}
+    const raw = typeof flag('args') === 'string' ? flag('args') : (!process.stdin.isTTY ? await new Promise((res) => { let t = ''; process.stdin.on('data', (c) => { t += c }); process.stdin.on('end', () => res(t)) }) : '')
+    if (raw.trim()) args = JSON.parse(raw)
+    const d = createDelegate({ config: g.config, vault: g.vault, store: g.store, llm: g.llm })
+    const PUBLIC = ['delegate', 'testrun', 'verify', 'candidates', 'status', 'growth']
+    if (!PUBLIC.includes(sub)) throw new Error(`未知子命令：${sub}（可选 ${PUBLIC.join('、')}）`)
+    try { console.log(JSON.stringify(await d[sub](args), null, 2)) } catch (e) {
+      if (!e.signal) throw e
+      console.log(JSON.stringify({ ok: false, signal: e.signal, message: e.message, ...e.extra }, null, 2)); process.exitCode = 2
+    }
+  },
+  /**
+   * 个人判断（第三阶段）：身份只认 GALAXY_PRINCIPAL。
+   *   galaxy judgment <record|outcome|advise|feedback|list> [--args JSON]
+   * 判断结果只是参考，不是用户选择或执行许可；拒绝以 2 退出。
+   */
+  async judgment(g) {
+    const { createJudgment } = await import('../lib/galaxy/judgment.js')
+    const sub = positional[0] || 'advise'
+    let args = {}
+    const raw = typeof flag('args') === 'string' ? flag('args') : (!process.stdin.isTTY ? await new Promise((res) => { let t = ''; process.stdin.on('data', (c) => { t += c }); process.stdin.on('end', () => res(t)) }) : '')
+    if (raw.trim()) args = JSON.parse(raw)
+    const PUBLIC = ['record', 'outcome', 'advise', 'feedback', 'list']
+    if (!PUBLIC.includes(sub)) throw new Error(`未知子命令：${sub}（可选 ${PUBLIC.join('、')}）`)
+    const { asRole, policy, ...safe } = args // 参数里的岗位名不算授权；打分开关只认状态库，外部不能注入
+    const j = createJudgment({ config: g.config, vault: g.vault, store: g.store, llm: g.llm })
+    try { console.log(JSON.stringify(await j[sub](safe), null, 2)) } catch (e) {
+      if (!e.signal) throw e
+      console.log(JSON.stringify({ ok: false, signal: e.signal, message: e.message, ...e.extra }, null, 2)); process.exitCode = 2
+    }
+  },
+  /**
+   * 主动改进（第四阶段）：身份只认 GALAXY_PRINCIPAL。
+   *   galaxy improve <discover|propose|trial|review|list> [--args JSON]
+   * 试验只在隔离回放里跑；启用、拒绝、停用、回退只有本人能做；拒绝以 2 退出。
+   */
+  async improve(g) {
+    const { createImprove } = await import('../lib/galaxy/improve.js')
+    const sub = positional[0] || 'list'
+    let args = {}
+    const raw = typeof flag('args') === 'string' ? flag('args') : (!process.stdin.isTTY ? await new Promise((res) => { let t = ''; process.stdin.on('data', (c) => { t += c }); process.stdin.on('end', () => res(t)) }) : '')
+    if (raw.trim()) args = JSON.parse(raw)
+    const PUBLIC = ['discover', 'propose', 'trial', 'review', 'list']
+    if (!PUBLIC.includes(sub)) throw new Error(`未知子命令：${sub}（可选 ${PUBLIC.join('、')}）`)
+    const { score, scores, ...safe } = args // 调用者自报的分数一律不收
+    const im = createImprove({ config: g.config, vault: g.vault, store: g.store, llm: g.llm })
+    try { console.log(JSON.stringify(await im[sub](safe), null, 2)) } catch (e) {
+      if (!e.signal) throw e
+      console.log(JSON.stringify({ ok: false, signal: e.signal, message: e.message, ...e.extra }, null, 2)); process.exitCode = 2
+    }
+  },
   async identity(g) {
     const { readFileSync } = await import('node:fs')
     const { join } = await import('node:path')
